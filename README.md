@@ -2,16 +2,7 @@
 
 Shiny application for the Production Planning course (Nahmias, *Production and Operations Analysis*).
 
-**Live app:** _add the Connect Cloud link here_
-
-## Group members
-
-| Name | GitHub user name | Topics |
-|---|---|---|
-| | ezgierol | |
-| | | |
-| | | |
-| | | |
+https://connect.posit.cloud/ezgierol/content/01a27fbb-d125-433d-8c5d-927336e5f5eb
 
 ## Menu
 
