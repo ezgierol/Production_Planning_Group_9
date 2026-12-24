@@ -1,6 +1,6 @@
 # Production Planning – Group 9
 
-Shiny application for the Production Planning course (Nahmias, *Production and Operations Analysis*).
+Shiny application for the Production Planning course.
 
 https://connect.posit.cloud/ezgierol/content/01a27fbb-d125-433d-8c5d-927336e5f5eb
 
