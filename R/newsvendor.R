@@ -30,7 +30,7 @@ nv_discrete <- function(d, p, cu, co) {
                                              `Expected cost G(Q)` = G, check.names = FALSE))
 }
 
-inv_nv_example <- data.frame(Demand = c(10, 11, 12, 13, 14, 15), Probability = c(0.10, 0.15, 0.25, 0.25, 0.15, 0.10))
+inv_nv_cols <- c("Demand", "Probability")
 
 
 # -----------------------------------------------------------------------------
@@ -41,17 +41,17 @@ newsvendor_ui <- function(id) {
   ns <- NS(id)
   sidebarLayout(
     sidebarPanel(width = 3,
-      numericInput(ns("c"), "Unit cost c", 0.25, min = 0),
-      numericInput(ns("p"), "Selling price p", 0.75, min = 0),
-      numericInput(ns("v"), "Salvage value v", 0.10, min = 0),
-      numericInput(ns("b"), "Penalty for a lost customer (optional)", 0, min = 0),
-      numericInput(ns("u"), "Starting inventory u", 0, min = 0),
+      numericInput(ns("c"), "Unit cost c", NA, min = 0),
+      numericInput(ns("p"), "Selling price p", NA, min = 0),
+      numericInput(ns("v"), "Salvage value v", NA, min = 0),
+      numericInput(ns("b"), "Penalty for a lost customer (optional)", NA, min = 0),
+      numericInput(ns("u"), "Starting inventory u (optional)", NA, min = 0),
       radioButtons(ns("dist"), "Demand", c("Normal" = "normal", "Discrete table" = "discrete"), inline = TRUE),
       conditionalPanel(sprintf("input['%s'] == 'normal'", ns("dist")),
-        numericInput(ns("mu"), "Mean", 11.73, min = 0), numericInput(ns("sigma"), "Standard deviation", 4.74, min = 0))
+        numericInput(ns("mu"), "Mean", NA, min = 0), numericInput(ns("sigma"), "Standard deviation", NA, min = 0))
     ),
     mainPanel(width = 9,
-      page_header("Single period model (newsvendor)", "Order once for one selling season (Mac's newsstand style)."),
+      page_header("Single period model (newsvendor)", "Order once for one selling season."),
       conditionalPanel(sprintf("input['%s'] == 'discrete'", ns("dist")),
         h5("Discrete demand distribution (probabilities or frequencies)"), edit_table_ui(ns("dtab"))),
       uiOutput(ns("summary")),
@@ -70,28 +70,34 @@ newsvendor_ui <- function(id) {
 
 newsvendor_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    dtab <- edit_table_server("dtab", inv_nv_example)
+    dtab <- edit_table_server("dtab", empty_table(inv_nv_cols, text = integer(0)), text_cols = integer(0))
     calc <- reactive({
-      validate(need(ok_nonneg(input$c, input$p, input$v, input$b, input$u), "Missing or negative input."),
+      validate_inputs(list(`Unit cost c` = input$c, `Selling price p` = input$p, `Salvage value v` = input$v))
+      b0 <- if (is.na(input$b)) 0 else input$b       # optional values: empty means none
+      u0 <- if (is.na(input$u)) 0 else input$u
+      validate(need(b0 >= 0 && u0 >= 0, "The penalty and the starting inventory cannot be negative."),
                need(input$p > input$c, "The selling price must be larger than the unit cost."),
                need(input$v < input$c, "The salvage value must be smaller than the unit cost."))
-      co <- input$c - input$v; cu <- input$p - input$c + input$b
+      co <- input$c - input$v; cu <- input$p - input$c + b0
       if (input$dist == "normal") {
+        validate_inputs(list(Mean = input$mu, `Standard deviation` = input$sigma))
         validate(need(isTRUE(input$sigma > 0), "The standard deviation must be positive."))
         r <- nv_normal(input$mu, input$sigma, cu, co); Q <- r$Qr
       } else {
-        df <- dtab(); d <- parse_num(df[[1]]); p <- parse_num(df[[2]])
-        validate(need(all(!is.na(d)) && all(!is.na(p)) && all(p >= 0) && sum(p) > 0,
-                      "Enter demand values with non-negative probabilities."))
+        df <- dtab()
+        validate(need(ncol(df) >= 2, "The table needs the columns Demand and Probability."))
+        validate_table(df, names(df)[1:2])
+        d <- parse_num(df[[1]]); p <- parse_num(df[[2]])
+        validate(need(all(p >= 0) && sum(p) > 0, "Enter demand values with non-negative probabilities."))
         r <- nv_discrete(d, p, cu, co); Q <- r$Q
       }
-      c(r, list(co = co, cu = cu, Qfinal = Q, order = max(0, Q - input$u)))
+      c(r, list(co = co, cu = cu, Qfinal = Q, u0 = u0, order = max(0, Q - u0)))
     })
     output$summary <- renderUI({
       r <- calc()
       summary_box(sprintf("Stock up to %s units (critical ratio %s). %s",
                           fmt(r$Qfinal, 0), fmt(r$cr, 3),
-                          if (input$u > 0) sprintf("You already have %s units, so order %s units.", fmt(input$u, 0), fmt(r$order, 0))
+                          if (r$u0 > 0) sprintf("You already have %s units, so order %s units.", fmt(r$u0, 0), fmt(r$order, 0))
                           else sprintf("Order %s units.", fmt(r$order, 0))))
     })
     output$res <- renderTable({
@@ -102,7 +108,7 @@ newsvendor_server <- function(id) {
         m <- c(m, "z", "Q* = mu + z sigma (exact)", "Q* rounded up", "Expected cost G(Q*)")
         v <- c(v, fmt(r$z, 4), fmt(r$Q, 2), fmt(r$Qr, 0), fmt(r$G(r$Qr), 3))
       } else { m <- c(m, "Q*"); v <- c(v, fmt(r$Q, 0)) }
-      data.frame(Measure = c(m, "Starting inventory u", "Order quantity"), Value = c(v, fmt(input$u, 0), fmt(r$order, 0)))
+      data.frame(Measure = c(m, "Starting inventory u", "Order quantity"), Value = c(v, fmt(r$u0, 0), fmt(r$order, 0)))
     })
     output$plot <- renderPlot({
       r <- calc()

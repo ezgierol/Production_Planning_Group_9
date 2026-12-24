@@ -86,10 +86,12 @@ hungarian <- function(C, max_iter = 100) {
   stop("Hungarian method did not converge")
 }
 
-fl_assign_example <- data.frame(`Machine \\ Location` = c("1 Punch press", "2 Grinder", "3 Lathe", "4 Welder"),
-                                A = c("94", "62", "75", "11"), B = c("13", "19", "88", "M"),
-                                C = c("62", "84", "18", "81"), D = c("71", "96", "80", "21"),
-                                check.names = FALSE)
+# empty starting table: 2 machines x 2 locations, all cells kept as text so that "M" can be typed
+fl_assign_empty <- function() {
+  df <- data.frame(c("", ""), c("", ""), c("", ""), stringsAsFactors = FALSE)
+  names(df) <- c("Machine \\ Location", "Location 1", "Location 2")
+  df
+}
 
 
 # -----------------------------------------------------------------------------
@@ -102,11 +104,10 @@ assignment_model_ui <- function(id) {
     sidebarPanel(width = 3,
       helpText("Rows = machines, columns = locations. Type M for a pair that is not allowed."),
       numericInput(ns("M"), "Value used for M", 1e6, min = 1),
-      radioButtons(ns("obj"), "Objective", c("Minimize cost" = "min", "Maximize (profit)" = "max"), inline = TRUE),
       helpText("More locations than machines: dummy machines with zero cost are added; their locations stay empty.")
     ),
     mainPanel(width = 9,
-      page_header("Assignment model - Hungarian method", "Assign machines to locations when costs do not interact (Example 10.3, Melder Inc.)."),
+      page_header("Assignment model - Hungarian method", "Assign machines to locations when costs do not interact."),
       edit_table_ui(ns("tbl"), cols = TRUE, note = "Double-click a cell to edit; click outside the cell (or press Tab) to save. Add columns for more locations."),
       uiOutput(ns("result")),
       DT::DTOutput(ns("assign_tab")),
@@ -123,11 +124,12 @@ assignment_model_ui <- function(id) {
 
 assignment_model_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    tbl <- edit_table_server("tbl", fl_assign_example, col_prefix = "Location")
+    tbl <- edit_table_server("tbl", fl_assign_empty(), col_prefix = "Location", text_cols = 1:500)
     calc <- reactive({
       df <- tbl()
       C <- table_to_matrix(df, M = input$M)
-      validate(need(nrow(C) >= 1 && ncol(C) >= 1, "Enter a cost matrix."))
+      validate(need(nrow(C) >= 1 && ncol(C) >= 1, "Enter a cost matrix."),
+               need(!anyNA(C), "Every cell must be a number or M."))
       rn <- rownames(C); cn <- colnames(C)
       note <- NULL
       if (ncol(C) > nrow(C)) {
@@ -139,16 +141,14 @@ assignment_model_server <- function(id) {
         C <- cbind(C, matrix(0, nrow(C), k)); cn <- c(cn, paste("Dummy loc.", 1:k))
         note <- sprintf("More machines than locations: %d dummy location(s) added; machines assigned to them are not placed.", k)
       }
-      work <- if (input$obj == "max") { big <- max(C[C < input$M]); ifelse(C >= input$M, input$M, big - C) } else C
-      h <- hungarian(work)
+      h <- hungarian(C)
       list(C = C, rn = rn, cn = cn, h = h, note = note,
            cost = sum(C[cbind(seq_len(nrow(C)), h$assign)]))
     })
     output$result <- renderUI({
       r <- calc()
       bad <- any(r$C[cbind(seq_len(nrow(r$C)), r$h$assign)] >= input$M)
-      tagList(summary_box(sprintf("Optimal total %s = %s. %s", ifelse(input$obj == "max", "profit", "cost"),
-                                  fmt(r$cost), r$note %||% "")),
+      tagList(summary_box(sprintf("Optimal total cost = %s. %s", fmt(r$cost), r$note %||% "")),
               if (bad) div(class = "alert alert-warning", "The solution uses an M cell: there is no feasible assignment."))
     })
     output$assign_tab <- DT::renderDT({

@@ -32,9 +32,7 @@ breakeven_ranges <- function(Fc, v, names, Qmax) {
   out
 }
 
-loc_be_example <- data.frame(Site = c("Akron", "Bowling Green", "Chicago"),
-                             `Fixed cost` = c(30000, 60000, 110000),
-                             `Variable cost` = c(75, 45, 25), check.names = FALSE)
+loc_be_cols <- c("Site", "Fixed cost", "Variable cost")
 
 
 # -----------------------------------------------------------------------------
@@ -45,12 +43,12 @@ break_even_ui <- function(id) {
   ns <- NS(id)
   sidebarLayout(
     sidebarPanel(width = 3,
-      numericInput(ns("Q"), "Expected volume Q", 2000, min = 0),
-      numericInput(ns("price"), "Selling price per unit (optional, 0 = none)", 120, min = 0),
-      numericInput(ns("Qmax"), "Largest volume on the chart", 4000, min = 1)
+      numericInput(ns("Q"), "Expected volume Q", NA, min = 0),
+      numericInput(ns("price"), "Selling price per unit (optional)", NA, min = 0),
+      numericInput(ns("Qmax"), "Largest volume on the chart (optional)", NA, min = 1)
     ),
     mainPanel(width = 9,
-      page_header("Locational break-even analysis", "Total cost of site j: TC_j(Q) = F_j + v_j Q (AC Delco example)."),
+      page_header("Locational break-even analysis", "Total cost of site j: TC_j(Q) = F_j + v_j Q."),
       edit_table_ui(ns("tbl")),
       uiOutput(ns("summary")),
       fluidRow(column(7, plotOutput(ns("plot"), height = "360px")),
@@ -68,13 +66,20 @@ break_even_ui <- function(id) {
 
 break_even_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    tbl <- edit_table_server("tbl", loc_be_example)
+    tbl <- edit_table_server("tbl", empty_table(loc_be_cols))
     calc <- reactive({
-      df <- tbl(); nm <- as.character(df[[1]]); Fc <- parse_num(df[[2]]); v <- parse_num(df[[3]])
-      validate(need(all(!is.na(Fc)) && all(!is.na(v)) && all(Fc >= 0) && all(v >= 0),
-                    "Fixed and variable costs must be non-negative numbers."),
-               need(isTRUE(input$Q >= 0) && isTRUE(input$Qmax > 0), "Enter a valid volume."))
-      list(nm = nm, Fc = Fc, v = v, ranges = breakeven_ranges(Fc, v, nm, max(input$Qmax, input$Q)))
+      df <- tbl()
+      validate(need(ncol(df) >= 3, "The table needs the columns Site, Fixed cost, Variable cost."))
+      validate_table(df, names(df)[2:3])
+      nm <- as.character(df[[1]]); Fc <- parse_num(df[[2]]); v <- parse_num(df[[3]])
+      validate(need(all(Fc >= 0) && all(v >= 0), "Fixed and variable costs cannot be negative."))
+      validate_inputs(list(`Expected volume Q` = input$Q))
+      # chart range: the user's value, or twice the largest crossover / the volume Q
+      cross <- unlist(lapply(seq_along(Fc), function(i) lapply(seq_along(Fc), function(j)
+        if (i < j && v[i] != v[j]) (Fc[j] - Fc[i]) / (v[i] - v[j]) else NULL)))
+      cross <- cross[cross > 0]
+      Qm <- if (isTRUE(input$Qmax > 0)) max(input$Qmax, input$Q) else max(1, 2 * input$Q, 1.5 * cross)
+      list(nm = nm, Fc = Fc, v = v, Qm = Qm, ranges = breakeven_ranges(Fc, v, nm, Qm))
     })
     output$summary <- renderUI({
       r <- calc(); tc <- r$Fc + r$v * input$Q; b <- which.min(tc)
@@ -104,7 +109,7 @@ break_even_server <- function(id) {
       out
     })
     output$plot <- renderPlot({
-      r <- calc(); Qm <- max(input$Qmax, input$Q)
+      r <- calc(); Qm <- r$Qm
       q <- seq(0, Qm, length.out = 200)
       cols <- unname(pp_col[c("navy", "orange", "teal", "red", "purple", "gold", "green", "grey")])
       op <- par(mar = c(4, 5.5, 2.5, 1)); on.exit(par(op))

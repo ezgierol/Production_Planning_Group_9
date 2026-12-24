@@ -34,13 +34,12 @@ epq_ui <- function(id) {
   sidebarLayout(
     sidebarPanel(width = 3,
       inv_item_picker_ui(ns),
-      numericInput(ns("lambda"), "Demand rate lambda", 1500, min = 0),
-      numericInput(ns("P"), "Production rate P (same time unit as demand)", 4000, min = 0),
-      numericInput(ns("K"), "Setup cost K ($)", 200, min = 0),
-      numericInput(ns("c"), "Unit cost c ($)", 20, min = 0),
-      inv_holding_ui(ns, h = 5),
-      inv_time_ui(ns, "year", "week"),
-      numericInput(ns("tau"), "Lead time for the setup (optional)", 0, min = 0)
+      inv_time_ui(ns, "year", lead = FALSE),
+      numericInput(ns("lambda"), "Demand rate lambda", NA, min = 0),
+      numericInput(ns("P"), "Production rate P (same time unit as demand)", NA, min = 0),
+      numericInput(ns("K"), "Setup cost K ($)", NA, min = 0),
+      numericInput(ns("c"), "Unit cost c ($)", NA, min = 0),
+      inv_holding_ui(ns)
     ),
     mainPanel(width = 9,
       page_header("Production lot size (EPQ)", "Items made in the plant at a finite production rate P."),
@@ -57,28 +56,26 @@ epq_ui <- function(id) {
 # 3) CALCULATIONS (SERVER)
 # -----------------------------------------------------------------------------
 
-epq_server <- function(id, inv_items) {
+epq_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    inv_item_picker_server(input, output, session, inv_items)
+    inv_item_picker_server(input, output, session)
     calc <- reactive({
-      validate(need(ok_nonneg(input$lambda, input$P, input$K, input$c, input$wd, input$tau),
-                    "Missing or negative input: every value must be a non-negative number."),
-               need(input$lambda > 0 && input$K > 0, "Demand and setup cost must be positive."),
+      validate_inputs(c(list(`Demand rate` = input$lambda, `Production rate P` = input$P, `Setup cost K` = input$K,
+                             `Unit cost c` = input$c, `Working days per year` = input$wd),
+                        if (input$h_mode == "h") list(h = input$h) else list(`Interest rate I` = input$I)))
+      validate(need(input$lambda > 0 && input$K > 0, "Demand and setup cost must be positive."),
                need(input$P > input$lambda, "The production rate P must be larger than the demand rate lambda (P <= lambda means demand cannot be met)."))
       h <- inv_h(input, input$c)
       validate(need(isTRUE(h > 0), "The holding cost must be positive."))
       f <- per_year(input$d_unit, input$wd)
       r <- epq_policy(input$K, input$lambda * f, input$P * f, h, input$c)
-      tau <- input$tau / per_year(input$l_unit, input$wd)
-      r$R <- ceiling(input$lambda * f * (tau - floor(tau / r$rounded$T + 1e-9) * r$rounded$T) - 1e-9)
-      c(r, list(h = h, f = f, lam = input$lambda * f, Pa = input$P * f, tau = tau))
+      c(r, list(h = h, f = f, lam = input$lambda * f, Pa = input$P * f))
     })
     output$summary <- renderUI({
       r <- calc(); rr <- r$rounded
-      summary_box(sprintf("Produce lots of %s units; a run lasts %s and the line is idle for %s, so a new run starts about every %s. Maximum inventory %s units; annual cost %s.%s",
+      summary_box(sprintf("Produce lots of %s units; a run lasts %s and the line is idle for %s, so a new run starts about every %s. Maximum inventory %s units; annual cost %s.",
                           fmt(r$Qr, 0), period_text(rr$T1, input$d_unit, input$wd), period_text(rr$T2, input$d_unit, input$wd),
-                          period_text(rr$T, input$d_unit, input$wd), fmt(rr$H, 0), fmt_money(sum(rr$cost[1:2])),
-                          if (r$tau > 0) sprintf(" Start the setup when the stock falls to %s units.", r$R) else ""))
+                          period_text(rr$T, input$d_unit, input$wd), fmt(rr$H, 0), fmt_money(sum(rr$cost[1:2]))))
     })
     output$res <- renderTable({
       r <- calc(); e <- r$exact; o <- r$rounded

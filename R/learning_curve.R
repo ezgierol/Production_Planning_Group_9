@@ -14,9 +14,7 @@
 # 1) CALCULATIONS (helper functions, independent of the screen)
 # -----------------------------------------------------------------------------
 
-lc_example <- data.frame(`Cumulative units` = c(10, 25, 100, 250, 500, 1000, 5000, 10000),
-                         `Hours for next unit` = c(9.22, 4.85, 3.80, 2.44, 1.70, 1.03, 0.60, 0.50),
-                         check.names = FALSE)
+lc_cols <- c("Cumulative units", "Hours for next unit")
 
 
 # -----------------------------------------------------------------------------
@@ -29,13 +27,13 @@ learning_curve_ui <- function(id) {
     sidebarPanel(width = 3,
       radioButtons(ns("mode"), "Learning curve", c("Fit from past data" = "fit", "Enter a and L directly" = "direct")),
       conditionalPanel(sprintf("input['%s'] == 'direct'", ns("mode")),
-        numericInput(ns("a"), "Hours for the first unit (a)", 100, min = 0),
-        numericInput(ns("L"), "Learning rate L (e.g. 0.80 = 80%)", 0.8, min = 0.01, max = 1, step = 0.01)),
-      numericInput(ns("u"), "Hours for unit number u", 50000, min = 1),
-      numericInput(ns("total"), "Total hours for the first N units, N =", 100, min = 1)
+        numericInput(ns("a"), "Hours for the first unit (a)", NA, min = 0),
+        numericInput(ns("L"), "Learning rate L (e.g. 0.80 = 80%)", NA, min = 0.01, max = 1, step = 0.01)),
+      numericInput(ns("u"), "Hours for unit number u (optional)", NA, min = 1),
+      numericInput(ns("total"), "Total hours for the first N units, N = (optional)", NA, min = 1)
     ),
     mainPanel(width = 9,
-      page_header("Learning curve", "Y(u) = a u^(-b): each doubling of cumulative output multiplies the unit time by L (Example 1.1)."),
+      page_header("Learning curve", "Y(u) = a u^(-b): each doubling of cumulative output multiplies the unit time by L."),
       conditionalPanel(sprintf("input['%s'] == 'fit'", ns("mode")), edit_table_ui(ns("tbl"))),
       uiOutput(ns("summary")),
       fluidRow(column(6, plotOutput(ns("p1"), height = "300px")), column(6, plotOutput(ns("p2"), height = "300px"))),
@@ -52,27 +50,32 @@ learning_curve_ui <- function(id) {
 
 learning_curve_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    tbl <- edit_table_server("tbl", lc_example)
+    tbl <- edit_table_server("tbl", empty_table(lc_cols, text = integer(0)), text_cols = integer(0))
     calc <- reactive({
       if (input$mode == "fit") {
-        df <- tbl(); u <- parse_num(df[[1]]); y <- parse_num(df[[2]])
-        validate(need(all(!is.na(u)) && all(!is.na(y)) && all(u > 0) && all(y > 0) && length(u) >= 2,
+        df <- tbl()
+        validate_table(df, names(df)[1:2])
+        u <- parse_num(df[[1]]); y <- parse_num(df[[2]])
+        validate(need(all(u > 0) && all(y > 0) && length(u) >= 2,
                       "Enter at least two positive (units, hours) pairs."))
         fit <- stats::lm(log(y) ~ log(u)); a <- exp(coef(fit)[1]); b <- -coef(fit)[2]
         list(a = unname(a), b = unname(b), L = exp(-b * log(2)), u = u, y = y, r2 = summary(fit)$r.squared)
       } else {
+        validate_inputs(list(a = input$a, L = input$L))
         validate(need(isTRUE(input$a > 0) && isTRUE(input$L > 0 && input$L <= 1), "Enter a > 0 and 0 < L <= 1."))
         list(a = input$a, b = -log(input$L) / log(2), L = input$L, u = NULL, y = NULL, r2 = NA)
       }
     })
     output$summary <- renderUI({
       r <- calc(); Y <- function(u) r$a * u^(-r$b)
-      summary_box(sprintf("Y(u) = %s u^(-%s): a %s%% learning curve%s. Unit %s takes %s hours; the first %s units take %s hours in total.",
-                          fmt(r$a, 3), fmt(r$b, 5), fmt(100 * r$L, 1),
-                          if (!is.na(r$r2)) sprintf(" (R^2 = %s)", fmt(r$r2, 3)) else "",
-                          fmt(input$u, 0), fmt(Y(input$u), 4), fmt(input$total, 0), fmt(sum(Y(1:input$total)), 2)))
+      summary_box(paste0(
+        sprintf("Y(u) = %s u^(-%s): a %s%% learning curve%s.", fmt(r$a, 3), fmt(r$b, 5), fmt(100 * r$L, 1),
+                if (!is.na(r$r2)) sprintf(" (R^2 = %s)", fmt(r$r2, 3)) else ""),
+        if (isTRUE(input$u >= 1)) sprintf(" Unit %s takes %s hours.", fmt(input$u, 0), fmt(Y(input$u), 4)) else "",
+        if (isTRUE(input$total >= 1)) sprintf(" The first %s units take %s hours in total.",
+                                              fmt(input$total, 0), fmt(sum(Y(1:input$total)), 2)) else ""))
     })
-    curve_pts <- reactive({ r <- calc(); umax <- max(c(r$u, input$u, input$total), 100)
+    curve_pts <- reactive({ r <- calc(); umax <- max(c(r$u, input$u, input$total, 100), na.rm = TRUE)
       u <- exp(seq(0, log(umax), length.out = 200)); list(u = u, y = r$a * u^(-r$b)) })
     output$p1 <- renderPlot({
       r <- calc(); cp <- curve_pts()

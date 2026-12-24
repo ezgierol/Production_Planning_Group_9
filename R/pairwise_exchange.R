@@ -52,11 +52,7 @@ craft_exchange <- function(Fm, x, y, names, metric = "rectilinear", u = 1,
   list(iterations = iters, x = x, y = y, cost = cur, start_cost = start_cost)
 }
 
-fl_craft_depts <- data.frame(Department = c("A", "B", "C", "D"), x = c(30, 80, 20, 70),
-                             y = c(35, 35, 10, 10), Area = c(1800, 1200, 800, 1200))
-
-fl_craft_flow <- function() fl_matrix_df(matrix(c(0, 2, 7, 4, 3, 0, 5, 5, 6, 7, 0, 3, 8, 2, 3, 0), 4, byrow = TRUE),
-                              c("A", "B", "C", "D"))
+fl_craft_cols <- c("Department", "x", "y", "Area")
 
 
 # -----------------------------------------------------------------------------
@@ -69,16 +65,16 @@ pairwise_exchange_ui <- function(id) {
     sidebarPanel(width = 3,
       radioButtons(ns("metric"), "Distance", c("Rectilinear" = "rectilinear", "Euclidean" = "euclidean"),
                    inline = TRUE),
-      numericInput(ns("u"), "Cost per load per unit distance", 1, min = 0),
+      numericInput(ns("u"), "Cost per load per unit distance", NA, min = 0),
       textInput(ns("not_allowed"), "Exchanges not allowed (e.g. B-C, A-D)", ""),
       checkboxInput(ns("equal_area"), "Only allow pairs with equal areas or listed as adjacent below", FALSE),
       conditionalPanel(sprintf("input['%s']", ns("equal_area")),
-        textInput(ns("adjacent"), "Adjacent pairs", "A-B, A-C, A-D, B-D, C-D")),
+        textInput(ns("adjacent"), "Adjacent pairs", "", placeholder = "e.g. A-B, A-C")),
       helpText("Every allowed pair is evaluated by swapping the two centroids; the best exchange is applied until no exchange lowers the cost.")
     ),
     mainPanel(width = 9,
-      page_header("Pairwise exchange (CRAFT idea)", "Total cost = sum of flow x distance between department centroids (Example 10.4)."),
-      fluidRow(column(5, h5("Departments and centroids"), edit_table_ui(ns("depts"))),
+      page_header("Pairwise exchange (CRAFT idea)", "Total cost = sum of flow x distance between department centroids."),
+      fluidRow(column(5, h5("Departments and centroids"), edit_table_ui(ns("depts"), note = "Area is optional (only used by the equal-area option).")),
                column(7, h5("Flow matrix (loads per period)"), edit_table_ui(ns("flow"), cols = TRUE))),
       uiOutput(ns("summary")),
       fluidRow(column(6, plotOutput(ns("before"), height = "300px")),
@@ -96,16 +92,20 @@ pairwise_exchange_ui <- function(id) {
 
 pairwise_exchange_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    depts <- edit_table_server("depts", fl_craft_depts)
-    flow <- edit_table_server("flow", fl_craft_flow())
+    depts <- edit_table_server("depts", empty_table(fl_craft_cols))
+    flow <- edit_table_server("flow", fl_empty_matrix(), col_prefix = "To")
     parse_pairs <- function(txt, nm) {
       p <- trimws(strsplit(txt, ",")[[1]]); p <- p[p != ""]
       lapply(strsplit(p, "-"), function(z) match(trimws(z), nm))
     }
     calc <- reactive({
-      dp <- depts(); Fm <- table_to_matrix(flow())
-      nm <- as.character(dp[[1]]); x <- parse_num(dp$x); y <- parse_num(dp$y)
-      area <- if ("Area" %in% names(dp)) parse_num(dp$Area) else rep(NA, length(nm))
+      validate_inputs(list(`Cost per load per unit distance` = input$u))
+      dp <- depts()
+      validate(need(ncol(dp) >= 3, "The department table needs the columns Department, x, y."))
+      validate_table(dp, names(dp)[1:3])
+      Fm <- table_to_matrix(flow())
+      nm <- as.character(dp[[1]]); x <- parse_num(dp[[2]]); y <- parse_num(dp[[3]])
+      area <- if (ncol(dp) >= 4) parse_num(dp[[4]]) else rep(NA, length(nm))
       validate(need(nrow(Fm) == length(nm) && ncol(Fm) == length(nm),
                     "The flow matrix must have one row and one column per department."),
                need(all(!is.na(x)) && all(!is.na(y)), "Enter x and y for every department."))

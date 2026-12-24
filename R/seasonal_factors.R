@@ -1,12 +1,12 @@
 # =============================================================================
 # Topic: Seasonal factors - simple (quick and dirty) method
 # Nahmias, Chapter 2 (Section 2.9, Example 2.6) - Assignment 2
-# Menu: Time Series > Seasonal factors (simple method)
+# Menu: Forecasting > Seasonal factors (simple method)
 #
 # c_t = average of D_t / mean over like periods; the factors add up to N
 # Forecast = sample mean x seasonal factor
 #
-# Needs: helpers.R, forecast_data.R
+# Needs: helpers.R
 # =============================================================================
 
 
@@ -41,7 +41,10 @@ seasonal_factors_ui <- function(id) {
       fc_common_inputs_ui(ns)
     ),
     mainPanel(width = 9,
-      page_header("Seasonal factors - simple method", "Stationary seasonal series (no trend): quick and dirty method of Example 2.6."),
+      page_header("Seasonal factors - simple method", "Stationary seasonal series (no trend): quick and dirty method."),
+      tabsetPanel(id = ns("main_tabs"),
+        tabPanel("Data", series_input_ui(ns("data"))),
+        tabPanel("Results",
       fc_results_ui(ns, list(
         tabPanel("Seasonal factors", fluidRow(column(5, tableOutput(ns("ftable"))),
                                               column(7, plotOutput(ns("fplot"), height = "280px")))),
@@ -49,7 +52,7 @@ seasonal_factors_ui <- function(id) {
           p("1. Compute the sample mean of all the data."),
           p("2. Divide each observation by the mean."),
           p("3. Average the ratios of like periods; the N factors add to N: $$\\sum_{t=1}^{N} c_t = N$$"),
-          p("Forecast = sample mean x seasonal factor.")))))
+          p("Forecast = sample mean x seasonal factor.")))))))
     )
   )
 }
@@ -59,11 +62,10 @@ seasonal_factors_ui <- function(id) {
 # 3) CALCULATIONS (SERVER)
 # -----------------------------------------------------------------------------
 
-seasonal_factors_server <- function(id, fc_data) {
+seasonal_factors_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    output$series <- renderUI(helpText(icon("table"), sprintf(" Series: %s (n = %d)",
-                                      fc_data()$name, length(fc_data()$D))))
-    observeEvent(fc_data()$freq, updateNumericInput(session, "N", value = fc_data()$freq))
+    fc_data <- series_input_server("data", parent = session)
+    output$series <- renderUI(series_info(fc_data()))
     calc <- reactive({
       D <- fc_data()$D; N <- input$N
       validate(need(!is.na(N) && N >= 2 && length(D) >= 2 * N,

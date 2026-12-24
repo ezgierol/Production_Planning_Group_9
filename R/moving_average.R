@@ -7,7 +7,7 @@
 # Forecast error:  e_t = F_t - D_t
 # MAD = mean |e_t|,  MSE = mean e_t^2,  MAPE = mean |e_t / D_t| x 100
 #
-# Needs: helpers.R, forecast_data.R
+# Needs: helpers.R
 # =============================================================================
 
 
@@ -21,6 +21,10 @@ fc_ma <- function(D, N, h = 1) {
   nxt <- mean(D[(n - N + 1):n])
   list(fitted = F, future = rep(nxt, h))
 }
+
+# The largest N tried is limited to half of the series length, so that every N
+# is judged on at least n/2 periods.
+ma_nmax <- function(nmax, n) max(1, min(nmax, floor(n / 2)))
 
 # Tries every N = 1, 2, ..., Nmax.
 # For a fair comparison, all N are evaluated over the SAME periods (Nmax+1 ... n).
@@ -46,11 +50,14 @@ moving_average_ui <- function(id) {
       conditionalPanel(sprintf("input['%s'] == 'manual'", ns("mode")),
         numericInput(ns("N"), "Order N (number of periods averaged)", 3, min = 1, step = 1)),
       conditionalPanel(sprintf("input['%s'] == 'search'", ns("mode")),
-        numericInput(ns("Nmax"), "Largest N to try", 12, min = 2, step = 1)),
+        numericInput(ns("Nmax"), "Largest N to try (at most n/2 is used)", 12, min = 2, step = 1)),
       fc_common_inputs_ui(ns)
     ),
     mainPanel(width = 9,
       page_header("Moving average MA(N)", "Stationary series: the forecast is the mean of the N most recent observations."),
+      tabsetPanel(id = ns("main_tabs"),
+        tabPanel("Data", series_input_ui(ns("data"))),
+        tabPanel("Results",
       fc_results_ui(ns, list(
         tabPanel("Comparison of all N values",
           helpText("Shown when 'Search for the best value' is selected. Every N is judged on the same periods (Nmax + 1 ... n)."),
@@ -59,7 +66,7 @@ moving_average_ui <- function(id) {
         formula_box(
           p("$$F_t = \\frac{1}{N}\\sum_{i=t-N}^{t-1} D_i \\qquad F_{t+1} = F_t + \\frac{1}{N}(D_t - D_{t-N})$$"),
           p("Multi-step forecasts equal the one-step forecast (stationary model). A larger N gives a more stable forecast but a larger lag behind a trend."),
-          p("Consistent exponential smoothing constant: $$\\alpha = \\frac{2}{N+1}$$")))))
+          p("Consistent exponential smoothing constant: $$\\alpha = \\frac{2}{N+1}$$")))))))
     )
   )
 }
@@ -69,28 +76,28 @@ moving_average_ui <- function(id) {
 # 3) CALCULATIONS (SERVER)
 # -----------------------------------------------------------------------------
 
-moving_average_server <- function(id, fc_data) {
+moving_average_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    output$series <- renderUI(helpText(icon("table"), sprintf(" Series: %s (n = %d)",
-                                      fc_data()$name, length(fc_data()$D))))
+    fc_data <- series_input_server("data", parent = session)
+    output$series <- renderUI(series_info(fc_data()))
     res <- reactive({
       d <- fc_data(); D <- d$D; n <- length(D)
       validate(need(n >= 3, "At least 3 observations are needed."))
       info <- NULL
       if (input$mode == "search") {
-        Nmax <- min(input$Nmax %||% 12, n - 1)
+        Nmax <- ma_nmax(input$Nmax %||% 12, n)
         tab <- moving_average_search(D, Nmax)
         k <- switch(input$crit, MAD = "MAD", MSE = "MSE", MAPE = "MAPE")
         N <- tab$N[which.min(tab[[k]])]
-        info <- sprintf("Best N by %s: N = %d (%s = %s); errors compared from period %d so every N is judged on the same periods.",
-                        input$crit, N, input$crit, fmt(min(tab[[k]]), 3), Nmax + 1)
+        info <- sprintf("Best N by %s: N = %d (%s = %s). N = 1 ... %d were tried (at most n/2) and all were judged on the same periods %d ... %d.",
+                        input$crit, N, input$crit, fmt(min(tab[[k]]), 3), Nmax, Nmax + 1, n)
       } else {
         N <- input$N
         validate(need(!is.na(N) && N >= 1 && N < n, "N must be between 1 and n - 1."))
       }
       r <- fc_ma(D, N, input$h %||% 4)
       list(D = D, labels = d$labels, fitted = r$fitted, future = r$future, N = N,
-           from = if (input$mode == "search") max(input$from %||% 1, min(input$Nmax %||% 12, n - 1) + 1) else input$from %||% 1,
+           from = if (input$mode == "search") max(input$from %||% 1, ma_nmax(input$Nmax %||% 12, n) + 1) else input$from %||% 1,
            title = sprintf("MA(%d) forecasts", N),
            info = if (is.null(info)) sprintf("MA(%d): next forecast = %s. Consistent alpha = 2/(N+1) = %s.",
                                              N, fmt(r$future[1]), fmt(2 / (N + 1), 3)) else info)
@@ -101,7 +108,7 @@ moving_average_server <- function(id, fc_data) {
     all_n <- reactive({
       validate(need(input$mode == "search", "Select 'Search for the best value' to compare all N values."))
       D <- fc_data()$D
-      moving_average_search(D, min(input$Nmax %||% 12, length(D) - 1))
+      moving_average_search(D, ma_nmax(input$Nmax %||% 12, length(D)))
     })
     output$n_plot <- renderPlot({
       tab <- all_n(); k <- switch(input$crit, MAD = "MAD", MSE = "MSE", MAPE = "MAPE")

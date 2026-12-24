@@ -1,14 +1,14 @@
 # =============================================================================
 # Topic: Winters' method (triple exponential smoothing)
 # Nahmias, Chapter 2 (Section 2.9, Example 2.8) - Assignment 2
-# Menu: Time Series > Winters' method
+# Menu: Forecasting > Winters' method
 #
 # S_t = alpha D_t / c_{t-N} + (1 - alpha)(S_{t-1} + G_{t-1})
 # G_t = beta (S_t - S_{t-1}) + (1 - beta) G_{t-1}
 # c_t = gamma D_t / S_t + (1 - gamma) c_{t-N}
 # F_{t,t+tau} = (S_t + tau G_t) c_{t+tau-N}
 #
-# Needs: helpers.R, forecast_data.R
+# Needs: helpers.R
 # =============================================================================
 
 
@@ -85,9 +85,9 @@ winters_ui <- function(id) {
                      "Fit a regression line on the baseline" = "regression",
                      "Enter manually" = "manual")),
       conditionalPanel(sprintf("input['%s'] == 'manual'", ns("init")),
-        fluidRow(column(6, numericInput(ns("S0"), "S0", 23.06)),
-                 column(6, numericInput(ns("G0"), "G0", 0.875))),
-        textInput(ns("cman"), "Initial factors (comma separated, N values)", "0.59, 1.11, 1.38, 0.92")),
+        fluidRow(column(6, numericInput(ns("S0"), "S0", NA)),
+                 column(6, numericInput(ns("G0"), "G0", NA))),
+        textInput(ns("cman"), "Initial factors (comma separated, N values)", "", placeholder = "e.g. 0.6, 1.1, 1.4, 0.9")),
       hr(),
       fc_param_mode_ui(ns),
       conditionalPanel(sprintf("input['%s'] == 'manual'", ns("mode")),
@@ -101,6 +101,9 @@ winters_ui <- function(id) {
     ),
     mainPanel(width = 9,
       page_header("Winters' method", "Triple exponential smoothing for series with trend and seasonality."),
+      tabsetPanel(id = ns("main_tabs"),
+        tabPanel("Data", series_input_ui(ns("data"))),
+        tabPanel("Results",
       fc_results_ui(ns, list(
         tabPanel("Initialization", uiOutput(ns("init_text")), DT::DTOutput(ns("init_table"))),
         tabPanel("Updating (S, G, c)", DT::DTOutput(ns("upd_table"))),
@@ -111,7 +114,7 @@ winters_ui <- function(id) {
           p("$$c_t = \\gamma \\frac{D_t}{S_t} + (1-\\gamma) c_{t-N}$$"),
           p("$$F_{t,t+\\tau} = (S_t + \\tau G_t)\\, c_{t+\\tau-N}$$"),
           p("Initialization: $$V_i = \\text{mean of season } i, \\quad G_0 = \\frac{V_m - V_1}{(m-1)N}, \\quad S_0 = V_m + G_0\\frac{N-1}{2}$$"),
-          p("$$c_t = \\frac{D_t}{V_i - \\left[\\frac{N+1}{2} - j\\right] G_0}$$ then average like periods and norm to N.")))))
+          p("$$c_t = \\frac{D_t}{V_i - \\left[\\frac{N+1}{2} - j\\right] G_0}$$ then average like periods and norm to N.")))))))
     )
   )
 }
@@ -121,17 +124,17 @@ winters_ui <- function(id) {
 # 3) CALCULATIONS (SERVER)
 # -----------------------------------------------------------------------------
 
-winters_server <- function(id, fc_data) {
+winters_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    output$series <- renderUI(helpText(icon("table"), sprintf(" Series: %s (n = %d)",
-                                      fc_data()$name, length(fc_data()$D))))
-    observeEvent(fc_data()$freq, updateNumericInput(session, "N", value = fc_data()$freq))
+    fc_data <- series_input_server("data", parent = session)
+    output$series <- renderUI(series_info(fc_data()))
 
     init <- reactive({
       D <- fc_data()$D; N <- input$N; m <- input$m
       validate(need(!is.na(N) && N >= 2 && !is.na(m) && m >= 2, "N and m must be at least 2."),
                need(length(D) > m * N, sprintf("Winters needs more than m x N = %d observations (the baseline plus at least one period to update). Choose a longer series on Forecasting > Data, e.g. the seasonal example.", m * N)))
       if (input$init == "manual") {
+        validate_inputs(list(S0 = input$S0, G0 = input$G0), nonneg = FALSE)
         cf <- parse_num(strsplit(input$cman, "[,;[:space:]]+")[[1]]); cf <- cf[!is.na(cf)]
         validate(need(length(cf) == N, sprintf("Enter exactly N = %d factors.", N)))
         list(S0 = input$S0, G0 = input$G0, V = NA, c_init = NA, c_avg = cf,

@@ -13,10 +13,7 @@
 # 1) CALCULATIONS (helper functions, independent of the screen)
 # -----------------------------------------------------------------------------
 
-loc_factor_example <- data.frame(Factor = c("Material supply", "Quality of life", "Mild climate", "Labor skills"),
-                                 Weight = c(0.1, 0.2, 0.3, 0.4),
-                                 `The Neighborhood` = c(5, 9, 10, 3), `Sesame Street` = c(9, 8, 6, 4),
-                                 `Ronald's Playhouse` = c(8, 4, 8, 7), check.names = FALSE)
+loc_factor_cols <- c("Factor", "Weight", "Site 1", "Site 2")
 
 
 # -----------------------------------------------------------------------------
@@ -32,7 +29,7 @@ factor_rating_ui <- function(id) {
       helpText("Use 'Add column' to add a site; double-click the header cell of a new column is not possible, so rename sites by uploading a file or keep the default names.")
     ),
     mainPanel(width = 9,
-      page_header("Weighted factor rating", "Weighted score of a site = sum of weight x score (cookie factory example)."),
+      page_header("Weighted factor rating", "Weighted score of a site = sum of weight x score."),
       edit_table_ui(ns("tbl"), cols = TRUE),
       uiOutput(ns("summary")),
       fluidRow(column(7, DT::DTOutput(ns("ws"))), column(5, plotOutput(ns("plot"), height = "280px"))),
@@ -48,10 +45,11 @@ factor_rating_ui <- function(id) {
 
 factor_rating_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    tbl <- edit_table_server("tbl", loc_factor_example, col_prefix = "Site")
+    tbl <- edit_table_server("tbl", empty_table(loc_factor_cols), col_prefix = "Site")
     calc <- reactive({
       df <- tbl()
       validate(need(ncol(df) >= 3, "Enter at least one site column."))
+      validate_table(df, names(df)[-1])
       w <- parse_num(df[[2]]); S <- as.matrix(as.data.frame(lapply(df[, -(1:2), drop = FALSE], parse_num)))
       validate(need(all(!is.na(w)) && all(w >= 0), "Weights must be non-negative numbers."),
                need(all(!is.na(S)), "Every site needs a score for every factor."))

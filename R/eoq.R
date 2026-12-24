@@ -19,13 +19,13 @@ eoq_ui <- function(id) {
   sidebarLayout(
     sidebarPanel(width = 3,
       inv_item_picker_ui(ns),
-      numericInput(ns("lambda"), "Demand rate lambda", 1040, min = 0),
-      numericInput(ns("K"), "Setup / order cost K ($)", 100, min = 0),
-      numericInput(ns("c"), "Unit cost c ($)", 10, min = 0),
-      inv_holding_ui(ns, h = 2.5),
-      numericInput(ns("tau"), "Lead time tau", 4, min = 0),
       inv_time_ui(ns, "year", "week"),
-      numericInput(ns("SS"), "Safety stock (units, optional)", 0, min = 0)
+      numericInput(ns("lambda"), "Demand rate lambda", NA, min = 0),
+      numericInput(ns("K"), "Setup / order cost K ($)", NA, min = 0),
+      numericInput(ns("c"), "Unit cost c ($)", NA, min = 0),
+      inv_holding_ui(ns),
+      numericInput(ns("tau"), "Lead time tau", NA, min = 0),
+      numericInput(ns("SS"), "Safety stock (units, optional)", NA, min = 0)
     ),
     mainPanel(width = 9,
       page_header("EOQ and reorder point", "How much to order (Q*) and when to order (R)."),
@@ -43,18 +43,20 @@ eoq_ui <- function(id) {
 # 3) CALCULATIONS (SERVER)
 # -----------------------------------------------------------------------------
 
-eoq_server <- function(id, inv_items) {
+eoq_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    inv_item_picker_server(input, output, session, inv_items)
+    inv_item_picker_server(input, output, session)
     calc <- reactive({
-      validate(need(ok_nonneg(input$lambda, input$K, input$c, input$tau, input$SS, input$wd),
-                    "Missing or negative input: every value must be a non-negative number."),
+      validate_inputs(c(list(`Demand rate` = input$lambda, `Setup cost K` = input$K, `Unit cost c` = input$c,
+                             `Lead time` = input$tau, `Working days per year` = input$wd),
+                        if (input$h_mode == "h") list(h = input$h) else list(`Interest rate I` = input$I)))
+      validate(need(is.na(input$SS) || input$SS >= 0, "The safety stock cannot be negative."),
                need(input$lambda > 0 && input$K > 0, "Demand and setup cost must be positive."))
       h <- inv_h(input, input$c)
       validate(need(isTRUE(h > 0), "The holding cost must be positive."))
       lam <- input$lambda * per_year(input$d_unit, input$wd)
       tau <- input$tau / per_year(input$l_unit, input$wd)
-      c(eoq_policy(input$K, lam, h, tau, input$c, input$SS), list(h = h, K = input$K))
+      c(eoq_policy(input$K, lam, h, tau, input$c, if (is.na(input$SS)) 0 else input$SS), list(h = h, K = input$K))
     })
     output$warn <- renderUI({
       p <- calc()

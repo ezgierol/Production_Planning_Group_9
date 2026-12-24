@@ -7,7 +7,7 @@
 # (A) W_t = W_{t-1} + H_t - F_t  (B) P_t = K n_t W_t + O_t - U_t  (C) I_t = I_{t-1} + P_t + S_t - D_t
 # Solved with lpSolve::lp()
 #
-# Needs: helpers.R, aggregate_data.R
+# Needs: helpers.R
 # =============================================================================
 
 
@@ -18,8 +18,7 @@
 # variables per period t (in this order): W H F P I O U S
 ap_lp_vars <- c("W", "H", "F", "P", "I", "O", "U", "S")
 
-ap_lp_model <- function(d, overtime = FALSE, idle = FALSE, subcon = FALSE,
-                        no_fire = FALSE, ot_limit = NA) {
+ap_lp_model <- function(d, overtime = FALSE, idle = FALSE, subcon = FALSE) {
   T <- length(d$D); nv <- 8 * T
   v <- function(name, t) (t - 1) * 8 + match(name, ap_lp_vars)
   obj <- rep(c(0, d$cH, d$cF, d$cR, d$cI, d$cO, d$cU, d$cS), T)
@@ -42,9 +41,6 @@ ap_lp_model <- function(d, overtime = FALSE, idle = FALSE, subcon = FALSE,
     if (!overtime) add(cf(v("O", t), 1), "=", 0, sprintf("no overtime, t=%d", t))
     if (!idle) add(cf(v("U", t), 1), "=", 0, sprintf("no idle time, t=%d", t))
     if (!subcon) add(cf(v("S", t), 1), "=", 0, sprintf("no subcontracting, t=%d", t))
-    if (no_fire) add(cf(v("F", t), 1), "=", 0, sprintf("no firing, t=%d", t))
-    if (overtime && !is.na(ot_limit) && ot_limit > 0)
-      add(cf(v("O", t), 1, v("W", t), -ot_limit * d$Kn[t]), "<=", 0, sprintf("overtime limit, t=%d", t))
   }
   add(cf(v("I", T), 1), ">=", d$IT, "(E) ending inventory")
   list(obj = obj, A = do.call(rbind, rows), dir = dir, rhs = rhs, labels = lab,
@@ -70,18 +66,13 @@ ap_lp_constraint_text <- function(m, t) {
   paste(lines, collapse = "\n")
 }
 
-ap_lp_solve <- function(d, overtime = FALSE, idle = FALSE, subcon = FALSE,
-                        no_fire = FALSE, integer = FALSE, ot_limit = NA, rp = TRUE) {
-  m <- ap_lp_model(d, overtime, idle, subcon, no_fire, ot_limit)
-  int_vec <- if (integer) sort(c(sapply(1:m$T, function(t) m$v("W", t)),
-                                 sapply(1:m$T, function(t) m$v("H", t)),
-                                 sapply(1:m$T, function(t) m$v("F", t)))) else NULL
-  sol <- lpSolve::lp("min", m$obj, m$A, m$dir, m$rhs, int.vec = int_vec)
+ap_lp_solve <- function(d, overtime = FALSE, idle = FALSE, subcon = FALSE, rp = TRUE) {
+  m <- ap_lp_model(d, overtime, idle, subcon)
+  sol <- lpSolve::lp("min", m$obj, m$A, m$dir, m$rhs)
   if (sol$status != 0) return(list(status = sol$status, model = m))
   x <- matrix(sol$solution, nrow = 8, dimnames = list(ap_lp_vars, NULL))
   W <- x["W", ]; P <- x["P", ]; O <- x["O", ]; U <- x["U", ]; S <- x["S", ]
-  lp_plan <- ap_build_plan(d, W, P, O, U, S,
-                           name = if (integer) "Integer LP" else "LP solution")
+  lp_plan <- ap_build_plan(d, W, P, O, U, S, name = "LP solution")
   lp_plan$objective <- sol$objval
   # conservative rounding: round every W_t up, then rebuild the plan
   Wr <- ceiling(W - 1e-6)
@@ -91,8 +82,7 @@ ap_lp_solve <- function(d, overtime = FALSE, idle = FALSE, subcon = FALSE,
     Pr <- round_prod(d$Kn * Wr + O, rp); Ur <- rep(0, m$T)
   }
   rounded <- ap_build_plan(d, Wr, Pr, O, Ur, S, name = "Workers rounded up")
-  list(status = 0, model = m, lp = lp_plan, rounded = rounded, objective = sol$objval,
-       integer = integer)
+  list(status = 0, model = m, lp = lp_plan, rounded = rounded, objective = sol$objval)
 }
 
 
@@ -107,20 +97,16 @@ linear_programming_ui <- function(id) {
       uiOutput(ns("data_info")),
       h4("Options"),
       checkboxInput(ns("ot"), "Allow overtime", FALSE),
-      conditionalPanel(sprintf("input['%s']", ns("ot")),
-        numericInput(ns("ot_limit"), "Max overtime as a share of regular production (0 = no limit)", 0,
-                     min = 0, step = 0.05)),
       checkboxInput(ns("idle"), "Allow idle time", FALSE),
       checkboxInput(ns("sc"), "Allow subcontracting", FALSE),
-      checkboxInput(ns("nofire"), "No firing allowed", FALSE),
-      checkboxInput(ns("int"), "Whole number of workers (integer LP)", FALSE),
       checkboxInput(ns("rp"), "Round production to whole units in the rounded plan", TRUE),
       helpText("Overtime units cost c_R + c_O (c_R applies to all in-house production, as in the objective function).")
     ),
     mainPanel(width = 9,
       page_header("Aggregate planning by linear programming",
-                  "Data, costs and productivity are entered on Aggregate Planning > Data."),
-      tabsetPanel(
+                  "Enter the periods, productivity and costs on the Data tab."),
+      tabsetPanel(id = ns("main_tabs"),
+        tabPanel("Data", ap_data_ui(ns("data"), names(ap_cost_labels))),
         tabPanel("Optimal plan",
           uiOutput(ns("status")),
           radioButtons(ns("show"), "Plan to show",
@@ -151,8 +137,9 @@ linear_programming_ui <- function(id) {
 # 3) CALCULATIONS (SERVER)
 # -----------------------------------------------------------------------------
 
-linear_programming_server <- function(id, ap_data, ap_store) {
+linear_programming_server <- function(id) {
   moduleServer(id, function(input, output, session) {
+    ap_data <- ap_data_server("data", costs = names(ap_cost_labels))
     ns <- session$ns
     output$data_info <- renderUI({
       d <- ap_data()
@@ -161,25 +148,21 @@ linear_programming_server <- function(id, ap_data, ap_store) {
     })
     sol <- reactive({
       d <- ap_data()
-      ap_lp_solve(d, input$ot, input$idle, input$sc, input$nofire, input$int,
-                  if (isTRUE(input$ot_limit > 0)) input$ot_limit else NA, input$rp)
+      ap_lp_solve(d, input$ot, input$idle, input$sc, input$rp)
     })
-    observe({ s <- sol(); if (s$status == 0) ap_store$lp <- if (s$integer) s$lp else s$rounded })
 
     output$status <- renderUI({
       s <- sol()
       if (s$status != 0) return(div(class = "alert alert-danger",
-        "No feasible plan: the constraints cannot all be met (for example, no firing with too few periods, or a high ending inventory). Try allowing overtime or subcontracting."))
-      if (s$integer) summary_box(sprintf("Integer LP optimum: %s (workers, hires and fires are whole numbers).",
-                                         fmt_money(s$objective)))
-      else summary_box(sprintf("LP optimum: %s | workers rounded up: %s (rounding adds %s)%s",
+        "No feasible plan: the constraints cannot all be met (for example, a high ending inventory). Try allowing overtime, idle time or subcontracting."))
+      summary_box(sprintf("LP optimum: %s | workers rounded up: %s (rounding adds %s)%s",
                                fmt_money(s$objective), fmt_money(s$rounded$total),
                                fmt_money(s$rounded$total - s$objective),
                                if (s$rounded$shortage) " - WARNING: shortage after rounding" else ""))
     })
     shown <- reactive({
       s <- sol(); req(s$status == 0)
-      if (input$show == "lp" || s$integer) s$lp else s$rounded
+      if (input$show == "lp") s$lp else s$rounded
     })
     output$costs <- renderTable({
       s <- sol(); req(s$status == 0)

@@ -1,13 +1,13 @@
 # =============================================================================
 # Topic: Box-Jenkins models: AR, MA, ARMA, ARIMA
 # Nahmias, Chapter 2 (Section 2.10) - Assignment 2
-# Menu: Time Series > AR, MA, ARMA, ARIMA
+# Menu: Forecasting > Box-Jenkins (AR, MA, ARMA, ARIMA)
 #
 # r_k = sum (D_t - mean)(D_{t-k} - mean) / sum (D_t - mean)^2
 # Box-Pierce Q = n sum r_k^2 ~ chi-square(h - m)
-# Parameters are estimated by maximum likelihood with stats::arima()
+# Parameters are estimated by least squares (conditional sum of squares, method = "CSS")
 #
-# Needs: helpers.R, forecast_data.R
+# Needs: helpers.R
 # =============================================================================
 
 
@@ -50,15 +50,16 @@ box_jenkins_ui <- function(id) {
                   selected = "ARIMA"),
       checkboxInput(ns("log"), "Natural-log transform (non-constant variance)", FALSE),
       radioButtons(ns("mode"), "Orders",
-                   c("Enter manually" = "manual", "Search for the best model (lowest AIC)" = "search")),
-      conditionalPanel(sprintf("input['%s'] == 'manual'", ns("mode")),
-        fluidRow(
-          column(4, conditionalPanel(sprintf("input['%s'] != 'MA'", ns("type")),
-                                     numericInput(ns("p"), "p (AR)", 0, min = 0, max = 5))),
-          column(4, conditionalPanel(sprintf("input['%s'] == 'ARIMA'", ns("type")),
-                                     numericInput(ns("d"), "d (diff.)", 1, min = 0, max = 2))),
-          column(4, conditionalPanel(sprintf("input['%s'] != 'AR'", ns("type")),
-                                     numericInput(ns("q"), "q (MA)", 1, min = 0, max = 5))))),
+                   c("Enter p and q manually" = "manual", "Search p and q for the lowest MSE" = "search")),
+      fluidRow(
+        column(4, conditionalPanel(sprintf("input['%s'] != 'MA' && input['%s'] == 'manual'", ns("type"), ns("mode")),
+                                   numericInput(ns("p"), "p (AR)", 0, min = 0, max = 5))),
+        column(4, conditionalPanel(sprintf("input['%s'] == 'ARIMA'", ns("type")),
+                                   numericInput(ns("d"), "d (diff.)", 1, min = 0, max = 2))),
+        column(4, conditionalPanel(sprintf("input['%s'] != 'AR' && input['%s'] == 'manual'", ns("type"), ns("mode")),
+                                   numericInput(ns("q"), "q (MA)", 1, min = 0, max = 5)))),
+      conditionalPanel(sprintf("input['%s'] == 'search'", ns("mode")),
+        helpText("p and q from 0 to 2 are tried; d is the value you choose. All models are compared on the same periods.")),
       checkboxInput(ns("seasonal"), "Add a seasonal part (P, D, Q)s", FALSE),
       conditionalPanel(sprintf("input['%s']", ns("seasonal")),
         fluidRow(column(3, numericInput(ns("P"), "P", 0, min = 0, max = 2)),
@@ -71,7 +72,8 @@ box_jenkins_ui <- function(id) {
     ),
     mainPanel(width = 9,
       page_header("Box-Jenkins models", "Identify with the ACF / PACF, estimate the parameters, check the residuals, forecast."),
-      tabsetPanel(
+      tabsetPanel(id = ns("main_tabs"),
+        tabPanel("Data", series_input_ui(ns("data"))),
         tabPanel("1. Identification",
           uiOutput(ns("ident_text")),
           fluidRow(column(6, plotOutput(ns("acf"), height = "260px")),
@@ -106,11 +108,10 @@ box_jenkins_ui <- function(id) {
 # 3) CALCULATIONS (SERVER)
 # -----------------------------------------------------------------------------
 
-box_jenkins_server <- function(id, fc_data) {
+box_jenkins_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    output$series <- renderUI(helpText(icon("table"), sprintf(" Series: %s (n = %d)",
-                                      fc_data()$name, length(fc_data()$D))))
-    observeEvent(fc_data()$freq, updateNumericInput(session, "s", value = fc_data()$freq))
+    fc_data <- series_input_server("data", parent = session, select = "1. Identification")
+    output$series <- renderUI(series_info(fc_data()))
 
     x <- reactive({
       D <- fc_data()$D
@@ -139,31 +140,40 @@ box_jenkins_server <- function(id, fc_data) {
     })
     fit_one <- function(z, ord, s, mean) {
       args <- list(x = z, order = ord, include.mean = mean && ord[2] == 0 && s$order[2] == 0,
-                   method = "ML")
+                   method = "CSS")
       if (!is.na(s$period)) args$seasonal <- list(order = s$order, period = s$period)
       tryCatch(do.call(stats::arima, args), error = function(e) NULL)
     }
     model <- reactive({
       z <- x(); s <- seas()
       if (input$mode == "search") {
-        dset <- if (input$type == "ARIMA") 0:1 else 0
+        d <- orders()[2]
         pset <- if (input$type == "MA") 0 else 0:2
         qset <- if (input$type == "AR") 0 else 0:2
-        g <- expand.grid(p = pset, d = dset, q = qset)
+        g <- expand.grid(p = pset, d = d, q = qset)
         if (input$type == "ARMA") g <- g[g$p > 0 & g$q > 0, ]
         if (input$type == "AR") g <- g[g$p > 0, ]
         if (input$type == "MA") g <- g[g$q > 0, ]
         fits <- lapply(seq_len(nrow(g)), function(i) fit_one(z, unlist(g[i, c("p", "d", "q")]), s, input$mean))
-        aic <- sapply(fits, function(f) if (is.null(f)) Inf else f$aic)
-        validate(need(any(is.finite(aic)), "No model could be estimated."))
-        b <- which.min(aic)
-        tab <- data.frame(Model = sprintf("ARIMA(%d,%d,%d)", g$p, g$d, g$q), AIC = aic)
-        tab <- tab[order(tab$AIC), ]
-        list(fit = fits[[b]], order = unlist(g[b, c("p", "d", "q")]), table = tab)
+        ok <- !vapply(fits, is.null, logical(1))
+        validate(need(any(ok), "No model could be estimated."))
+        # same periods for every model: after the largest conditioning period
+        start <- max(vapply(fits[ok], function(f) f$n.cond, numeric(1))) + 1
+        D <- fc_data()$D; tr <- if (isTRUE(input$log)) exp else identity
+        sel <- seq_along(D) >= start
+        mse <- vapply(fits, function(f) {
+          if (is.null(f)) return(Inf)
+          fitted <- tr(z - as.numeric(stats::residuals(f)))
+          metric_value(fitted[sel], D[sel], "MSE")
+        }, numeric(1))
+        b <- which.min(mse)
+        tab <- data.frame(Model = sprintf("ARIMA(%d,%d,%d)", g$p, g$d, g$q), MSE = mse)
+        tab <- tab[order(tab$MSE), ]
+        list(fit = fits[[b]], order = unlist(g[b, c("p", "d", "q")]), table = tab, start = start)
       } else {
         f <- fit_one(z, orders(), s, input$mean)
         validate(need(!is.null(f), "The model could not be estimated - try smaller orders."))
-        list(fit = f, order = orders(), table = NULL)
+        list(fit = f, order = orders(), table = NULL, start = f$n.cond + 1)
       }
     })
 
@@ -202,9 +212,9 @@ box_jenkins_server <- function(id, fc_data) {
       m <- model(); s <- seas()
       lbl <- sprintf("ARIMA(%d,%d,%d)", m$order[1], m$order[2], m$order[3])
       if (!is.na(s$period)) lbl <- paste0(lbl, sprintf("(%d,%d,%d)[%d]", s$order[1], s$order[2], s$order[3], s$period))
-      summary_box(sprintf("%s%s: sigma^2 = %s, log-likelihood = %s, AIC = %s",
-                          lbl, ifelse(isTRUE(input$log), " on ln(D)", ""),
-                          fmt(m$fit$sigma2, 4), fmt(m$fit$loglik, 2), fmt(m$fit$aic, 2)))
+      summary_box(sprintf("%s%s, estimated by least squares: residual variance sigma^2 = %s.%s",
+                          lbl, ifelse(isTRUE(input$log), " on ln(D)", ""), fmt(m$fit$sigma2, 4),
+                          if (!is.null(m$table)) sprintf(" Chosen by the lowest MSE, all models compared from period %d.", m$start) else ""))
     })
     output$coef <- renderTable({
       f <- model()$fit
@@ -217,7 +227,7 @@ box_jenkins_server <- function(id, fc_data) {
                                       ifelse(grepl("^ar|^sar", nm), sprintf("a = %.4f", f$coef), "")),
                  check.names = FALSE)
     }, digits = 4)
-    output$search_table <- renderTable({ m <- model(); req(m$table); head(m$table, 10) }, digits = 2)
+    output$search_table <- renderTable({ m <- model(); req(m$table); head(m$table, 10) }, digits = 3)
 
     # ---- forecasts ----
     pred <- reactive({
@@ -230,11 +240,10 @@ box_jenkins_server <- function(id, fc_data) {
     })
     res <- reactive({
       d <- fc_data(); p <- pred(); m <- model()
-      skip <- m$order[2] + seas()$order[2] * (seas()$period %||% 0)
       list(D = d$D, labels = d$labels, fitted = p$fitted, future = p$future,
-           from = skip + 1, title = "Box-Jenkins forecasts",
-           info = sprintf("Errors start in period %d (the first %d observations are used by the differencing).",
-                          skip + 1, skip))
+           from = m$start, title = "Box-Jenkins forecasts",
+           info = sprintf("Errors start in period %d (the first %d observations are used by the differencing and the AR terms).",
+                          m$start, m$start - 1))
     })
     fc_results_server(output, res)
     output$intervals <- renderTable({
@@ -246,8 +255,7 @@ box_jenkins_server <- function(id, fc_data) {
     # ---- residuals ----
     resid <- reactive({
       m <- model(); r <- as.numeric(stats::residuals(m$fit))
-      skip <- m$order[2] + seas()$order[2] * (seas()$period %||% 0)
-      r[(skip + 1):length(r)]
+      r[m$start:length(r)]
     })
     output$resid_text <- renderUI({
       r <- resid(); m <- model(); k <- min(input$lags, length(r) - 1)

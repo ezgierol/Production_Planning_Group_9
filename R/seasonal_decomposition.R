@@ -1,12 +1,12 @@
 # =============================================================================
 # Topic: Seasonal decomposition using moving averages
 # Nahmias, Chapter 2 (Section 2.9, Example 2.7) - Assignment 2
-# Menu: Time Series > Seasonal decomposition
+# Menu: Forecasting > Seasonal decomposition
 #
 # Centered MA(N) -> ratio D_t / CMA_t -> average like periods -> norm to N
 # Deseasonalize, forecast (trend line, Holt or MA), reseasonalize
 #
-# Needs: helpers.R, forecast_data.R, moving_average.R, holt.R
+# Needs: helpers.R, moving_average.R, holt.R
 # =============================================================================
 
 
@@ -94,6 +94,9 @@ seasonal_decomposition_ui <- function(id) {
     mainPanel(width = 9,
       page_header("Seasonal decomposition using moving averages",
                   "Centered MA -> ratios -> seasonal factors -> deseasonalize -> forecast -> reseasonalize."),
+      tabsetPanel(id = ns("main_tabs"),
+        tabPanel("Data", series_input_ui(ns("data"))),
+        tabPanel("Results",
       fc_results_ui(ns, list(
         tabPanel("Decomposition table", DT::DTOutput(ns("dtable"))),
         tabPanel("Seasonal factors", fluidRow(column(5, tableOutput(ns("ftable"))),
@@ -103,7 +106,7 @@ seasonal_decomposition_ui <- function(id) {
           p("1. Compute all N-period moving averages; if N is even, average adjacent pairs to center them."),
           p("2. Ratio = demand / centered MA = estimate of the seasonal factor."),
           p("3. Average like periods and norm them to add up to N: $$c_j \\leftarrow c_j \\cdot \\frac{N}{\\sum_i c_i}$$"),
-          p("4. Deseasonalize: $$D_t / c_t$$, forecast it (trend line, Holt or MA), then multiply by the factor again.")))))
+          p("4. Deseasonalize: $$D_t / c_t$$, forecast it (trend line, Holt or MA), then multiply by the factor again.")))))))
     )
   )
 }
@@ -113,14 +116,10 @@ seasonal_decomposition_ui <- function(id) {
 # 3) CALCULATIONS (SERVER)
 # -----------------------------------------------------------------------------
 
-seasonal_decomposition_server <- function(id, fc_data) {
+seasonal_decomposition_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    output$series <- renderUI(helpText(icon("table"), sprintf(" Series: %s (n = %d)",
-                                      fc_data()$name, length(fc_data()$D))))
-    observeEvent(fc_data()$freq, {
-      updateNumericInput(session, "N", value = fc_data()$freq)
-      updateNumericInput(session, "maN", value = fc_data()$freq)
-    })
+    fc_data <- series_input_server("data", parent = session)
+    output$series <- renderUI(series_info(fc_data()))
     calc <- reactive({
       D <- fc_data()$D; N <- input$N
       validate(need(!is.na(N) && N >= 2 && length(D) >= 2 * N, "At least two seasons of data are needed."))

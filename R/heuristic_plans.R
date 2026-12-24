@@ -7,7 +7,7 @@
 # Level: W = max_t ceiling(cum. net demand_t / cum. K n_t)
 # Mixed: constant workforce between the periods chosen by the user
 #
-# Needs: helpers.R, aggregate_data.R
+# Needs: helpers.R
 # =============================================================================
 
 
@@ -132,7 +132,8 @@ heuristic_plans_ui <- function(id) {
     ),
     mainPanel(width = 9,
       page_header("Heuristic plans", "Zero-inventory (chase), constant workforce (level) and mixed plans."),
-      tabsetPanel(
+      tabsetPanel(id = ns("main_tabs"),
+        tabPanel("Data", ap_data_ui(ns("data"), c("cH", "cF", "cI", "cR"))),
         tabPanel("Zero inventory (chase)", ap_plan_view_ui(ns, "chase")),
         tabPanel("Constant workforce (level)", ap_plan_view_ui(ns, "level"),
                  h5("Workforce needed to cover cumulative net demand"), tableOutput(ns("ratio"))),
@@ -153,19 +154,20 @@ heuristic_plans_ui <- function(id) {
 # 3) CALCULATIONS (SERVER)
 # -----------------------------------------------------------------------------
 
-heuristic_plans_server <- function(id, ap_data, ap_store) {
+heuristic_plans_server <- function(id) {
   moduleServer(id, function(input, output, session) {
+    ap_data <- ap_data_server("data", costs = c("cH", "cF", "cI", "cR"))
     ns <- session$ns
     output$data_info <- renderUI({
       d <- ap_data()
-      helpText(icon("table"), sprintf(" %d periods, K = %s. Edit the data under Aggregate Planning > Data.",
+      helpText(icon("table"), sprintf(" %d periods, K = %s. Data are entered on the Data tab.",
                                       length(d$D), fmt(d$K, 5)))
     })
     output$change_ui <- renderUI({
       d <- ap_data(); T <- length(d$D)
       ch <- setNames(as.character(2:T), d$periods[2:T])
       selectizeInput(ns("change"), "Periods in which the workforce changes", ch,
-                     selected = if (T >= 5) "5" else NULL, multiple = TRUE)
+                     selected = NULL, multiple = TRUE)
     })
 
     chase <- reactive({ d <- ap_data()
@@ -175,7 +177,6 @@ heuristic_plans_server <- function(id, ap_data, ap_store) {
     mixed <- reactive({ d <- ap_data(); ch <- as.integer(input$change %||% integer(0))
       list(frac = ap_mixed(d, ch, FALSE), whole = ap_mixed(d, ch, TRUE, input$rp)) })
 
-    observe({ ap_store$chase <- chase()$whole; ap_store$level <- level()$whole; ap_store$mixed <- mixed()$whole })
 
     ap_plan_view_server(output, input, "chase", chase)
     ap_plan_view_server(output, input, "level", level)

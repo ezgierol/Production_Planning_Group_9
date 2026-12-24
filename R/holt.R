@@ -7,7 +7,7 @@
 # G_t = beta (S_t - S_{t-1}) + (1 - beta) G_{t-1}
 # F_{t,t+tau} = S_t + tau G_t
 #
-# Needs: helpers.R, forecast_data.R
+# Needs: helpers.R
 # =============================================================================
 
 
@@ -48,13 +48,16 @@ holt_ui <- function(id) {
     ),
     mainPanel(width = 9,
       page_header("Holt's method (double exponential smoothing)", "Trend series: smooth the intercept and the slope."),
+      tabsetPanel(id = ns("main_tabs"),
+        tabPanel("Data", series_input_ui(ns("data"))),
+        tabPanel("Results",
       fc_results_ui(ns, list(
         tabPanel("Method",
           formula_box(
             p("$$S_t = \\alpha D_t + (1-\\alpha)(S_{t-1} + G_{t-1})$$"),
             p("$$G_t = \\beta (S_t - S_{t-1}) + (1-\\beta) G_{t-1}$$"),
             p("$$F_{t,t+\\tau} = S_t + \\tau G_t \\qquad \\text{one-step: } F_t = S_{t-1} + G_{t-1}$$"),
-            p("S0 and G0 are the intercept and slope of a least-squares line on a baseline (or entered manually).")))))
+            p("S0 and G0 are the intercept and slope of a least-squares line on a baseline (or entered manually).")))))))
     )
   )
 }
@@ -64,15 +67,16 @@ holt_ui <- function(id) {
 # 3) CALCULATIONS (SERVER)
 # -----------------------------------------------------------------------------
 
-holt_server <- function(id, fc_data) {
+holt_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    output$series <- renderUI(helpText(icon("table"), sprintf(" Series: %s (n = %d)",
-                                      fc_data()$name, length(fc_data()$D))))
+    fc_data <- series_input_server("data", parent = session)
+    output$series <- renderUI(series_info(fc_data()))
     res <- reactive({
       d <- fc_data(); D <- d$D
       validate(need(length(D) >= 3, "At least 3 observations are needed."))
       if (input$init == "manual") {
-        S0 <- input$S0 %||% D[1]; G0 <- input$G0 %||% 0
+        validate_inputs(list(`Level S0` = input$S0, `Slope G0` = input$G0), nonneg = FALSE)
+        S0 <- input$S0; G0 <- input$G0
       } else {
         l <- fc_regression_line(D, input$k %||% 4); S0 <- l$a; G0 <- l$b
       }

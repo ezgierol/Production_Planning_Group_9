@@ -6,7 +6,7 @@
 # F_t = alpha D_{t-1} + (1 - alpha) F_{t-1} = F_{t-1} - alpha e_{t-1}
 # Consistent MA order: N = (2 - alpha) / alpha
 #
-# Needs: helpers.R, forecast_data.R
+# Needs: helpers.R
 # =============================================================================
 
 
@@ -27,7 +27,7 @@ fc_es_initial <- function(input, D) {
          regression = { l <- fc_regression_line(D, k); l$a + l$b },
          average = mean(D[1:k]),
          first = D[1],
-         manual = input$F1 %||% D[1])
+         manual = { validate_inputs(list(`Initial forecast F1` = input$F1), nonneg = FALSE); input$F1 })
 }
 
 
@@ -48,12 +48,15 @@ exponential_smoothing_ui <- function(id) {
     ),
     mainPanel(width = 9,
       page_header("Simple exponential smoothing", "Weight alpha on the newest demand and 1 - alpha on the last forecast."),
+      tabsetPanel(id = ns("main_tabs"),
+        tabPanel("Data", series_input_ui(ns("data"))),
+        tabPanel("Results",
       fc_results_ui(ns, list(tabPanel("Method",
         formula_box(
           p("$$F_t = \\alpha D_{t-1} + (1-\\alpha) F_{t-1} = F_{t-1} - \\alpha e_{t-1}$$"),
           p("$$F_t = \\sum_{i=0}^{\\infty} \\alpha(1-\\alpha)^i D_{t-i-1}$$"),
           p("For production planning alpha between 0.1 and 0.2 gives stable forecasts (Brown). Consistent MA order: $$N = \\frac{2-\\alpha}{\\alpha}$$"),
-          p("Error standard deviation (stationary model): $$\\sigma_e = \\sigma\\sqrt{\\frac{2}{2-\\alpha}}$$")))))
+          p("Error standard deviation (stationary model): $$\\sigma_e = \\sigma\\sqrt{\\frac{2}{2-\\alpha}}$$")))))))
     )
   )
 }
@@ -63,10 +66,10 @@ exponential_smoothing_ui <- function(id) {
 # 3) CALCULATIONS (SERVER)
 # -----------------------------------------------------------------------------
 
-exponential_smoothing_server <- function(id, fc_data) {
+exponential_smoothing_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    output$series <- renderUI(helpText(icon("table"), sprintf(" Series: %s (n = %d)",
-                                      fc_data()$name, length(fc_data()$D))))
+    fc_data <- series_input_server("data", parent = session)
+    output$series <- renderUI(series_info(fc_data()))
     res <- reactive({
       d <- fc_data(); D <- d$D
       validate(need(length(D) >= 2, "At least 2 observations are needed."))

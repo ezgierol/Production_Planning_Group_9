@@ -26,6 +26,7 @@ fmt <- function(x, d = 2) {
 fmt_money <- function(x, d = 2) paste0("$", fmt(x, d))
 
 # Handles both comma- and semicolon-separated CSV files (Turkish Excel uses ";").
+# Date columns are turned into text (e.g. "2024-01-31") so they can be used as period names.
 read_table_file <- function(path, name) {
   ext <- tolower(tools::file_ext(name))
   if (ext == "csv" || ext == "txt") {
@@ -39,10 +40,14 @@ read_table_file <- function(path, name) {
   } else {
     stop("Please upload a .csv, .xlsx or .xls file.")
   }
-  # drop completely empty rows and columns
-  df <- df[rowSums(!is.na(df) & df != "") > 0, , drop = FALSE]
-  df <- df[, colSums(!is.na(df)) > 0, drop = FALSE]
+  df[] <- lapply(df, function(x) {
+    if (inherits(x, c("POSIXct", "POSIXt", "Date"))) format(as.Date(x), "%Y-%m-%d") else x
+  })
+  # drop completely empty rows and columns (a cell is empty if it is NA or blank text)
+  blank <- as.data.frame(lapply(df, function(x) is.na(x) | (is.character(x) & trimws(x) == "")))
+  df <- df[rowSums(!blank) > 0, colSums(!blank) > 0, drop = FALSE]
   rownames(df) <- NULL
+  if (nrow(df) == 0 || ncol(df) == 0) stop("The file has no data.")
   df
 }
 
@@ -74,54 +79,76 @@ dt_show <- function(df, digits = 2, highlight_last = FALSE, pageLength = NULL) {
   tb
 }
 
+# An empty table (one blank row) with the given columns.
+# text = indices of the columns that hold text (names, period names).
+empty_table <- function(cols, text = 1) {
+  df <- as.data.frame(lapply(seq_along(cols), function(j) if (j %in% text) "" else NA_real_),
+                      stringsAsFactors = FALSE)
+  names(df) <- cols
+  df
+}
+
 # Returns a reactive data frame. Cells are edited with a double click.
+# Empty cells stay empty (NA); they are never treated as 0.
 edit_table_ui <- function(id, upload = TRUE, rows = TRUE, cols = FALSE,
-                          note = "Double-click a cell, type the new value, then click outside the cell (or press Tab).") {
+                          note = "Upload a file or double-click a cell, type the value, then click outside the cell (or press Tab).") {
   ns <- NS(id)
   tagList(
+    if (upload) div(class = "edit-upload",
+                    fileInput(ns("file"), NULL, accept = c(".csv", ".xlsx", ".xls"),
+                              buttonLabel = "Upload Excel/CSV", placeholder = "no file")),
     DT::DTOutput(ns("tbl")),
     div(class = "edit-tools",
         if (rows) actionButton(ns("add_row"), "Add row", icon = icon("plus"), class = "btn-sm"),
         if (rows) actionButton(ns("del_row"), "Delete last row", icon = icon("minus"), class = "btn-sm"),
         if (cols) actionButton(ns("add_col"), "Add column", icon = icon("plus"), class = "btn-sm"),
         if (cols) actionButton(ns("del_col"), "Delete last column", icon = icon("minus"), class = "btn-sm"),
-        actionButton(ns("reset"), "Reset example", icon = icon("rotate-left"), class = "btn-sm")
+        actionButton(ns("clear"), "Clear table", icon = icon("eraser"), class = "btn-sm")
     ),
-    if (upload) div(class = "edit-upload",
-                    fileInput(ns("file"), NULL, accept = c(".csv", ".xlsx", ".xls"),
-                              buttonLabel = "Upload CSV/Excel", placeholder = "optional")),
     if (!is.null(note)) helpText(note)
   )
 }
 
-edit_table_server <- function(id, init, col_prefix = "Col") {
+# init: the empty starting table; text_cols: columns always kept as text
+# (e.g. period names, so that "1" can be changed to "January")
+edit_table_server <- function(id, init, col_prefix = "Col", text_cols = 1) {
   moduleServer(id, function(input, output, session) {
-    get_init <- function() if (is.reactive(init)) init() else init
-    rv <- reactiveVal(isolate(get_init()))
-    if (is.reactive(init)) observeEvent(init(), rv(init()), ignoreInit = TRUE)
+    as_text <- function(df) {
+      for (j in intersect(text_cols, seq_along(df))) {
+        x <- as.character(df[[j]]); x[is.na(x)] <- ""; df[[j]] <- x
+      }
+      df
+    }
+    rv <- reactiveVal(as_text(init))
 
     output$tbl <- DT::renderDT({
-      DT::datatable(rv(), rownames = FALSE, selection = "none",
-                    editable = list(target = "cell"),
-                    class = "compact cell-border",
-                    options = list(dom = "t", paging = FALSE, ordering = FALSE,
-                                   scrollX = TRUE))
+      df <- rv()
+      opts <- list(dom = "t", paging = FALSE, ordering = FALSE, scrollX = TRUE)
+      if (nrow(df) > 15) { opts$scrollY <- "380px"; opts$scrollCollapse <- TRUE }
+      DT::datatable(df, rownames = FALSE, selection = "none",
+                    editable = list(target = "cell"), class = "compact cell-border",
+                    options = opts)
     })
     observeEvent(input$tbl_cell_edit, {
       df <- rv()
       info <- input$tbl_cell_edit
       j <- info$col + 1
-      val <- info$value
-      if (is.numeric(df[[j]])) val <- parse_num(val)
-      df[info$row, j] <- val
+      val <- trimws(as.character(info$value))
+      if (j %in% text_cols || is.character(df[[j]])) {
+        df[info$row, j] <- val
+      } else {
+        num <- parse_num(val)
+        if (val != "" && is.na(num)) {
+          showNotification(sprintf("'%s' is not a number; the cell was left empty.", val), type = "warning")
+        }
+        df[info$row, j] <- num
+      }
       rv(df)
     })
     observeEvent(input$add_row, {
       df <- rv()
       new <- df[nrow(df), , drop = FALSE]
-      for (j in seq_along(new)) {
-        if (is.numeric(new[[j]])) new[[j]] <- 0 else new[[j]] <- paste0("New ", nrow(df) + 1)
-      }
+      for (j in seq_along(new)) new[[j]] <- if (is.numeric(new[[j]])) NA_real_ else ""
       rv(rbind(df, new))
     })
     observeEvent(input$del_row, {
@@ -131,30 +158,72 @@ edit_table_server <- function(id, init, col_prefix = "Col") {
     observeEvent(input$add_col, {
       df <- rv()
       nm <- paste(col_prefix, ncol(df))
-      df[[nm]] <- if (is.numeric(df[[ncol(df)]])) 0 else "0"
+      df[[nm]] <- if (is.numeric(df[[ncol(df)]])) NA_real_ else ""
       rv(df)
     })
     observeEvent(input$del_col, {
       df <- rv()
       if (ncol(df) > 2) rv(df[, -ncol(df), drop = FALSE])
     })
-    observeEvent(input$reset, rv(get_init()))
+    observeEvent(input$clear, rv(as_text(init)))
     observeEvent(input$file, {
       df <- tryCatch(read_table_file(input$file$datapath, input$file$name),
                      error = function(e) {
                        showNotification(conditionMessage(e), type = "error"); NULL
                      })
-      if (!is.null(df)) rv(df)
+      if (!is.null(df)) rv(as_text(df))
     })
     rv
   })
 }
 
+# ---- Checks on entered data -------------------------------------------------------
+# TRUE if a table holds no data at all
+table_is_empty <- function(df) {
+  all(vapply(df, function(x) all(is.na(x) | (is.character(x) & trimws(x) == "")), logical(1)))
+}
+
+# validate() a table: no data -> "Please upload or enter data";
+# empty cells in the given columns -> a warning naming the rows (never 0)
+validate_table <- function(df, cols = names(df), min_rows = 1) {
+  validate(need(!is.null(df) && !table_is_empty(df), "Please upload or enter data."))
+  cols <- intersect(cols, names(df))
+  bad <- lapply(cols, function(cl) {
+    x <- df[[cl]]
+    which(is.na(x) | (is.character(x) & trimws(x) == ""))
+  })
+  names(bad) <- cols
+  bad <- bad[lengths(bad) > 0]
+  msg <- if (length(bad)) paste0("Empty cells are not counted as 0. Please fill them in: ",
+                                 paste(sprintf("column '%s' row(s) %s", names(bad),
+                                               vapply(bad, function(r) paste(r, collapse = ", "), "")),
+                                       collapse = "; "), ".") else NULL
+  validate(need(is.null(msg), msg))
+  num_bad <- cols[vapply(cols, function(cl) !is.character(df[[cl]]) && any(is.na(parse_num(df[[cl]]))), logical(1))]
+  validate(need(length(num_bad) == 0, sprintf("Column(s) %s must contain numbers.", paste(num_bad, collapse = ", "))),
+           need(nrow(df) >= min_rows, sprintf("At least %d rows are needed.", min_rows)))
+  invisible(TRUE)
+}
+
+# validate() single inputs. vals: named list label = value.
+# Nothing entered -> "Please upload or enter data"; some missing -> name them.
+validate_inputs <- function(vals, nonneg = TRUE) {
+  miss <- names(vals)[vapply(vals, function(v) is.null(v) || length(v) == 0 || is.na(v), logical(1))]
+  validate(need(length(miss) < length(vals), "Please upload or enter data."))
+  validate(need(length(miss) == 0, paste("Please enter:", paste(miss, collapse = ", "))))
+  if (nonneg) {
+    neg <- names(vals)[vapply(vals, function(v) v < 0, logical(1))]
+    validate(need(length(neg) == 0, paste("These values cannot be negative:", paste(neg, collapse = ", "))))
+  }
+  invisible(TRUE)
+}
+
+# matrix table: first column = names; empty cells are an error, not 0
 table_to_matrix <- function(df, M = 1e6) {
+  validate_table(df, names(df)[-1])
   m <- as.matrix(as.data.frame(lapply(df[, -1, drop = FALSE], parse_num, M = M)))
   rownames(m) <- as.character(df[[1]])
   colnames(m) <- names(df)[-1]
-  m[is.na(m)] <- 0
   m
 }
 
@@ -193,6 +262,9 @@ ok_nonneg <- function(...) {
   length(v) > 0 && all(!is.na(v)) && all(v >= 0)
 }
 
+# numeric input that starts empty (problem data is never pre-filled)
+num_in <- function(id, label, min = 0, step = NA, value = NA) numericInput(id, label, value = value, min = min, step = step)
+
 app_css <- "
 body { background: #f6f8fb; }
 .navbar { box-shadow: 0 2px 6px rgba(0,0,0,.08); }
@@ -219,7 +291,7 @@ pre { background: #f4f6f9; }
 
 
 # -----------------------------------------------------------------------------
-# Forecasting and Time Series: error measures and the common result screen
+# Forecasting: data input, error measures and the common result screen
 # -----------------------------------------------------------------------------
 
 error_metrics <- function(F, D) {
@@ -302,10 +374,77 @@ fc_init_ui <- function(ns, slope = FALSE) {
                              ns("init"), ns("init")),
       numericInput(ns("k"), "k (baseline periods)", 4, min = 2, step = 1)),
     conditionalPanel(sprintf("input['%s'] == 'manual'", ns("init")),
-      if (slope) fluidRow(column(6, numericInput(ns("S0"), "Level S0", 200)),
-                          column(6, numericInput(ns("G0"), "Slope G0", 10)))
-      else numericInput(ns("F1"), "Initial forecast F1", 200))
+      if (slope) fluidRow(column(6, numericInput(ns("S0"), "Level S0", NA)),
+                          column(6, numericInput(ns("G0"), "Slope G0", NA)))
+      else numericInput(ns("F1"), "Initial forecast F1", NA))
   )
+}
+
+# ---- Data input of every forecasting page -----------------------------------------
+# Each page has its own table: upload an Excel/CSV file (a period column and one
+# or more series columns) or type the data. The user selects the series.
+series_numeric_cols <- function(df) {
+  names(df)[vapply(df, function(x) {
+    v <- x[!(is.na(x) | trimws(as.character(x)) == "")]
+    length(v) > 0 && all(!is.na(parse_num(v)))
+  }, logical(1))]
+}
+
+series_input_ui <- function(id) {
+  ns <- NS(id)
+  tagList(
+    helpText("Upload an Excel or CSV file (a period column and one or more series columns) or type the data into the table."),
+    edit_table_ui(ns("tbl")),
+    uiOutput(ns("cols"))
+  )
+}
+
+# parent: the page session; after an upload the page switches to its results tab (select)
+series_input_server <- function(id, parent = NULL, tabs = "main_tabs", select = "Results") {
+  moduleServer(id, function(input, output, session) {
+    ns <- session$ns
+    tbl <- edit_table_server("tbl", empty_table(c("Period", "Demand")), text_cols = 1)
+    candidates <- function(df) {
+      num <- series_numeric_cols(df)
+      if (length(setdiff(num, names(df)[1]))) setdiff(num, names(df)[1]) else num
+    }
+    output$cols <- renderUI({
+      df <- tbl(); cand <- candidates(df)
+      if (ncol(df) <= 2 || length(cand) == 0) return(NULL)
+      fluidRow(column(6, selectInput(ns("series"), "Series to forecast", cand, cand[1])),
+               column(6, selectInput(ns("label"), "Period names from column",
+                                     c("(row numbers)" = "", names(df)), names(df)[1])))
+    })
+    if (!is.null(parent)) observeEvent(input[["tbl-file"]], {
+      updateTabsetPanel(parent, tabs, selected = select)
+    })
+    reactive({
+      df <- tbl()
+      validate(need(!table_is_empty(df), "Please upload or enter data."))
+      cand <- candidates(df)
+      validate(need(length(cand) > 0, "Please upload or enter data: the table has no numeric column yet."))
+      sc <- if (!is.null(input$series) && input$series %in% cand) input$series else cand[1]
+      lc <- if (is.null(input$label)) names(df)[1] else input$label
+      if (identical(lc, sc)) lc <- ""
+      D <- parse_num(df[[sc]])
+      last <- max(c(0, which(!is.na(D))))         # files may hold series of different lengths
+      validate(need(last > 0, "Please upload or enter data."))
+      keep <- seq_len(last); D <- D[keep]
+      miss <- which(is.na(D))
+      validate(need(length(miss) == 0,
+                    sprintf("Empty cells are not counted as 0. Please fill in column '%s' row(s) %s.",
+                            sc, paste(miss, collapse = ", "))))
+      labels <- if (nzchar(lc) && lc %in% names(df)) as.character(df[[lc]])[keep] else as.character(keep)
+      bad <- is.na(labels) | labels == ""
+      labels[bad] <- as.character(keep)[bad]
+      list(D = D, labels = labels, name = sc)
+    })
+  })
+}
+
+# text in the sidebar: which series is used
+series_info <- function(d) {
+  helpText(icon("table"), sprintf(" Series: %s (n = %d)", d$name, length(d$D)))
 }
 
 fc_results_ui <- function(ns, extra_tabs = NULL) {
@@ -392,6 +531,102 @@ plot_factors <- function(f) {
 # Aggregate Planning: net demand, plan table and costs
 # -----------------------------------------------------------------------------
 
+# ---- Data input of every aggregate planning page -----------------------------------
+ap_cost_labels <- c(cH = "Hire c_H", cF = "Fire c_F", cI = "Hold c_I", cR = "Regular c_R",
+                    cO = "Overtime c_O", cU = "Idle c_U", cS = "Subcontract c_S")
+
+ap_data_ui <- function(id, costs = names(ap_cost_labels)) {
+  ns <- NS(id)
+  cost_inputs <- lapply(costs, function(k) column(4, numericInput(ns(k), ap_cost_labels[[k]], NA, min = 0)))
+  tagList(
+    fluidRow(
+      column(6,
+        h5("Periods, demand forecasts and working days"),
+        edit_table_ui(ns("tbl"), note = "Upload a file with the columns Period, Demand, Working days, or type the data. Period names can be edited.")),
+      column(6,
+        h5("Productivity"),
+        radioButtons(ns("kmode"), NULL, c("Compute K from past data" = "past", "Enter K directly" = "direct"),
+                     inline = TRUE),
+        conditionalPanel(sprintf("input['%s'] == 'past'", ns("kmode")),
+          fluidRow(column(4, numericInput(ns("units"), "Units produced", NA, min = 0)),
+                   column(4, numericInput(ns("workers"), "Workers", NA, min = 0)),
+                   column(4, numericInput(ns("days"), "Working days", NA, min = 0)))),
+        conditionalPanel(sprintf("input['%s'] == 'direct'", ns("kmode")),
+          numericInput(ns("K"), "K (units per worker per day)", NA, min = 0)),
+        uiOutput(ns("ktext")),
+        checkboxInput(ns("round3"), "Round K n_t to 3 decimals (as in Nahmias)", TRUE),
+        h5("Start and end"),
+        fluidRow(column(4, numericInput(ns("W0"), "W0 (workers)", NA, min = 0)),
+                 column(4, numericInput(ns("I0"), "I0 (start inv.)", NA, min = 0)),
+                 column(4, numericInput(ns("IT"), "I_T (end inv.)", NA, min = 0))),
+        h5("Costs ($)"),
+        do.call(fluidRow, cost_inputs),
+        helpText("c_I is per unit per period, charged on ending inventory. Overtime units cost c_R + c_O."))
+    ),
+    uiOutput(ns("check"))
+  )
+}
+
+# returns a reactive list(periods, D, n, K, Kn, W0, I0, IT, cH, cF, cI, cR, cO, cU, cS);
+# costs that are not on the page are 0. with_periods = TRUE also returns the period names
+# alone (available as soon as the table is filled): list(data = , periods = )
+ap_data_server <- function(id, costs = names(ap_cost_labels), with_periods = FALSE) {
+  moduleServer(id, function(input, output, session) {
+    tbl <- edit_table_server("tbl", empty_table(c("Period", "Demand", "Working days")), text_cols = 1)
+    K <- reactive({
+      if (input$kmode == "past") {
+        validate_inputs(list(`Units produced` = input$units, Workers = input$workers,
+                             `Working days` = input$days))
+        validate(need(input$workers > 0 && input$days > 0, "Workers and working days must be positive."))
+        input$units / (input$workers * input$days)
+      } else {
+        validate_inputs(list(K = input$K))
+        validate(need(input$K > 0, "K must be positive."))
+        input$K
+      }
+    })
+    output$ktext <- renderUI({
+      if (input$kmode == "past" && ok_nonneg(input$units, input$workers, input$days) &&
+          input$workers > 0 && input$days > 0)
+        helpText(sprintf("K = %s / (%s x %s) = %s units per worker per day",
+                         input$units, input$workers, input$days, fmt(K(), 5)))
+    })
+    data <- reactive({
+      df <- tbl()
+      validate(need(!table_is_empty(df), "Please upload or enter data."),
+               need(ncol(df) >= 3, "The table needs the columns Period, Demand and Working days."))
+      validate_table(df, names(df)[2:3])
+      D <- parse_num(df[[2]]); n <- parse_num(df[[3]])
+      validate(need(all(D >= 0), "Demand values cannot be negative."),
+               need(all(n > 0), "Working days must be positive."))
+      vals <- list(`W0` = input$W0, `I0` = input$I0, `I_T` = input$IT)
+      for (k in costs) vals[[ap_cost_labels[[k]]]] <- input[[k]]
+      validate_inputs(vals)
+      Kv <- K()
+      Kn <- Kv * n
+      if (isTRUE(input$round3)) Kn <- round(Kn, 3)
+      cost <- setNames(lapply(names(ap_cost_labels), function(k) if (k %in% costs) input[[k]] else 0),
+                       names(ap_cost_labels))
+      periods <- as.character(df[[1]])
+      periods[periods == ""] <- as.character(seq_along(periods))[periods == ""]
+      c(list(periods = periods, D = D, n = n, K = Kv, Kn = Kn,
+             W0 = input$W0, I0 = input$I0, IT = input$IT), cost)
+    })
+    periods <- reactive({
+      df <- tbl()
+      req(!table_is_empty(df))
+      p <- as.character(df[[1]]); p[p == ""] <- as.character(seq_along(p))[p == ""]
+      p
+    })
+    output$check <- renderUI({
+      d <- data()
+      summary_box(sprintf("K = %s units per worker per day | Periods: %d | Total demand: %s | Total net demand: %s",
+                          fmt(d$K, 5), length(d$D), fmt(sum(d$D), 0), fmt(sum(ap_net_demand(d)), 0)))
+    })
+    if (with_periods) list(data = data, periods = periods) else data
+  })
+}
+
 ap_net_demand <- function(d) {
   nd <- d$D; T <- length(nd)
   nd[1] <- nd[1] - d$I0
@@ -440,6 +675,13 @@ round_prod <- function(x, do) if (do) round(x) else x
 # -----------------------------------------------------------------------------
 # Facility Layout and Location: matrices, distances, maps
 # -----------------------------------------------------------------------------
+
+# empty square matrix table with n departments (names typed in the first column)
+fl_empty_matrix <- function(n = 2, corner = "From \\ To", prefix = "To") {
+  df <- data.frame(rep("", n), matrix(NA_real_, n, n), stringsAsFactors = FALSE)
+  names(df) <- c(corner, paste(prefix, seq_len(n)))
+  df
+}
 
 fl_matrix_df <- function(M, names, corner = "From \\ To") {
   df <- data.frame(names, M, check.names = FALSE); names(df) <- c(corner, names); df
@@ -520,15 +762,15 @@ eoq_policy <- function(K, lambda, h, tau = 0, c = 0, SS = 0) {
        tau = tau, SS = SS, lambda = lambda)
 }
 
-inv_time_ui <- function(ns, demand_default = "year", lead_default = "week") {
+inv_time_ui <- function(ns, demand_default = "year", lead_default = "week", lead = TRUE) {
   tagList(
     fluidRow(column(6, selectInput(ns("d_unit"), "Demand per", time_units, selected = demand_default)),
-             column(6, selectInput(ns("l_unit"), "Lead time in", time_units, selected = lead_default))),
-    numericInput(ns("wd"), "Working days per year", 250, min = 1)
+             if (lead) column(6, selectInput(ns("l_unit"), "Lead time in", time_units, selected = lead_default))),
+    numericInput(ns("wd"), "Working days per year", NA, min = 1)
   )
 }
 
-inv_holding_ui <- function(ns, h = 2, I = 0.25, mode = "h") {
+inv_holding_ui <- function(ns, h = NA, I = NA, mode = "h") {
   tagList(
     radioButtons(ns("h_mode"), "Holding cost", c("h ($ per unit per year)" = "h", "I x c (interest rate x unit cost)" = "Ic"),
                  selected = mode),
@@ -562,25 +804,70 @@ dl_handlers <- function(output, id, data_fun, name) {
     content = function(file) writexl::write_xlsx(data_fun(), file))
 }
 
+# Single-item pages can take the item data from their own uploaded item list.
 inv_item_picker_ui <- function(ns) {
-  tagList(radioButtons(ns("src"), "Input", c("Manual" = "manual", "Item from the ABC item list" = "item"), inline = TRUE),
-          conditionalPanel(sprintf("input['%s'] == 'item'", ns("src")), uiOutput(ns("item_ui"))))
+  tagList(radioButtons(ns("src"), "Input", c("Manual" = "manual", "Item from an item list (Excel/CSV)" = "item"),
+                       inline = TRUE),
+          conditionalPanel(sprintf("input['%s'] == 'item'", ns("src")),
+            fileInput(ns("items_file"), NULL, accept = c(".csv", ".xlsx", ".xls"),
+                      buttonLabel = "Upload item list", placeholder = "no file"),
+            helpText("Columns found by name: item, annual demand, unit cost, setup cost, holding rate, lead time (days/weeks/...), production rate."),
+            uiOutput(ns("item_ui"))))
 }
 
-inv_item_picker_server <- function(input, output, session, inv_items) {
+inv_item_picker_server <- function(input, output, session) {
+  items <- reactive({
+    req(input$items_file)
+    df <- tryCatch(read_table_file(input$items_file$datapath, input$items_file$name),
+                   error = function(e) { showNotification(conditionMessage(e), type = "error"); NULL })
+    req(df)
+    nm <- names(df)
+    col <- function(p) { k <- grep(p, nm, ignore.case = TRUE); if (length(k)) nm[k[1]] else NA }
+    list(df = df, item = col("item|code|name"), demand = col("demand|usage"),
+         cost = col("unit cost|price|^cost"), K = col("setup|order cost"), I = col("holding|interest"),
+         L = col("lead"), P = col("production"))
+  })
   output$item_ui <- renderUI({
-    it <- inv_items(); selectInput(session$ns("item"), "Item", it$Item)
+    it <- items()
+    validate(need(!is.na(it$item), "The item list needs an item column."))
+    selectInput(session$ns("item"), "Item", as.character(it$df[[it$item]]))
   })
   observeEvent(list(input$item, input$src), {
     req(input$src == "item", input$item)
-    it <- inv_items(); r <- it[it$Item == input$item, ][1, ]
-    updateSelectInput(session, "d_unit", selected = "year")
-    updateNumericInput(session, "lambda", value = r$Demand)
-    updateNumericInput(session, "c", value = r$Cost)
-    updateNumericInput(session, "K", value = r$K)
-    updateRadioButtons(session, "h_mode", selected = "Ic")
-    updateNumericInput(session, "I", value = r$I)
-    updateSelectInput(session, "l_unit", selected = "day")
-    updateNumericInput(session, "tau", value = r$L)
+    it <- items(); r <- it$df[as.character(it$df[[it$item]]) == input$item, , drop = FALSE][1, ]
+    v <- function(cl) if (is.na(cl)) NA else parse_num(r[[cl]])
+    # the list holds annual values; keep the units the user has chosen and convert
+    to_unit <- function(annual, unit) {
+      if (unit == "day" && is.na(input$wd)) return(NA)
+      annual / per_year(unit, input$wd)
+    }
+    need_wd <- FALSE
+    if (!is.na(v(it$demand))) {
+      x <- to_unit(v(it$demand), input$d_unit); if (is.na(x)) need_wd <- TRUE
+      updateNumericInput(session, "lambda", value = x)
+    }
+    if (!is.na(v(it$P))) {
+      x <- to_unit(v(it$P), input$d_unit); if (is.na(x)) need_wd <- TRUE
+      updateNumericInput(session, "P", value = x)
+    }
+    if (!is.na(v(it$cost))) updateNumericInput(session, "c", value = v(it$cost))
+    if (!is.na(v(it$K))) updateNumericInput(session, "K", value = v(it$K))
+    if (!is.na(v(it$I))) {
+      updateRadioButtons(session, "h_mode", selected = "Ic")
+      updateNumericInput(session, "I", value = v(it$I))
+    }
+    if (!is.na(v(it$L)) && !is.null(input$l_unit)) {
+      lname <- tolower(it$L)
+      src <- if (grepl("week", lname)) "week" else if (grepl("month", lname)) "month" else
+             if (grepl("year", lname)) "year" else "day"
+      if ((src == "day" || input$l_unit == "day") && is.na(input$wd)) {
+        need_wd <- TRUE
+      } else {
+        years <- v(it$L) / per_year(src, input$wd)
+        updateNumericInput(session, "tau", value = years * per_year(input$l_unit, input$wd))
+      }
+    }
+    if (need_wd) showNotification("Enter the working days per year first, then choose the item again to convert day-based values.",
+                                  type = "warning")
   })
 }

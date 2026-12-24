@@ -28,16 +28,6 @@ rank_order_clustering <- function(M, max_iter = 20) {
   list(M = M, iterations = length(hist))
 }
 
-fl_roc_example <- local({
-  parts <- LETTERS[1:8]
-  M <- matrix(0, 8, 12, dimnames = list(parts, 1:12))
-  uses <- list(A = c(1, 2, 4, 8, 10), B = c(5, 7, 11, 12), C = c(3, 6, 9), D = c(1, 2, 4, 8, 10),
-               E = c(6, 7, 11), F = c(1, 4, 8), G = c(3, 6, 9, 12), H = c(5, 7, 11))
-  for (p in parts) M[p, uses[[p]]] <- 1
-  df <- data.frame(Part = parts, M, check.names = FALSE); names(df)[-1] <- paste0("M", 1:12); df
-})
-
-
 # -----------------------------------------------------------------------------
 # 2) SCREEN (UI)
 # -----------------------------------------------------------------------------
@@ -46,7 +36,7 @@ rank_order_clustering_ui <- function(id) {
   ns <- NS(id)
   sidebarLayout(
     sidebarPanel(width = 3,
-      helpText("Enter 1 when a part needs a machine, 0 otherwise. Rows = parts, columns = machines."),
+      helpText("Enter 1 when a part needs a machine, 0 otherwise (empty cells are not counted as 0). Rows = parts, columns = machines."),
       helpText("Rank order clustering reads each row (and then each column) as a binary number, sorts, and repeats until nothing changes.")
     ),
     mainPanel(width = 9,
@@ -65,7 +55,7 @@ rank_order_clustering_ui <- function(id) {
 
 rank_order_clustering_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    tbl <- edit_table_server("tbl", fl_roc_example, col_prefix = "M")
+    tbl <- edit_table_server("tbl", fl_empty_matrix(2, corner = "Part", prefix = "M"), col_prefix = "M")
     calc <- reactive({
       M <- table_to_matrix(tbl()); M[M != 0] <- 1
       validate(need(nrow(M) >= 2 && ncol(M) >= 2, "Enter at least two parts and two machines."))

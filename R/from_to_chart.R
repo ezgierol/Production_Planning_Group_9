@@ -13,27 +13,8 @@
 # 1) CALCULATIONS (helper functions, independent of the screen)
 # -----------------------------------------------------------------------------
 
-fl_depts <- c("Saws", "Milling", "Punch press", "Drills", "Lathes", "Sanders")
-
-fl_trips_example <- function() fl_matrix_df(matrix(c(
-  0, 43, 26, 14, 40, 0,
-  0, 0, 75, 60, 0, 23,
-  0, 0, 0, 0, 45, 16,
-  0, 22, 0, 0, 28, 0,
-  0, 45, 0, 30, 0, 60,
-  0, 12, 0, 0, 0, 0), 6, byrow = TRUE), fl_depts)
-
-fl_dist_example <- function() fl_matrix_df(matrix(c(
-  0, 18, 40, 30, 65, 24,
-  18, 0, 38, 75, 16, 30,
-  40, 38, 0, 22, 38, 12,
-  30, 75, 22, 0, 50, 46,
-  65, 16, 38, 50, 0, 60,
-  24, 30, 12, 46, 60, 0), 6, byrow = TRUE), fl_depts)
-
-fl_routing_example <- data.frame(Component = c("1", "2", "3"), `Quantity per day` = c(30, 12, 7),
-                                 Routing = c("A-C-B-D-E", "A-B-D-E", "A-C-D-B-E"),
-                                 `Size factor` = c(1, 1, 2), check.names = FALSE)
+# empty starting tables (the user adds rows and columns or uploads a file)
+fl_routing_cols <- c("Component", "Quantity per day", "Routing", "Size factor")
 
 
 # -----------------------------------------------------------------------------
@@ -44,15 +25,17 @@ from_to_chart_ui <- function(id) {
   ns <- NS(id)
   sidebarLayout(
     sidebarPanel(width = 3,
-      numericInput(ns("u"), "Cost per unit distance ($)", 0.2, min = 0, step = 0.01),
+      numericInput(ns("u"), "Cost per unit distance ($)", NA, min = 0, step = 0.01),
       numericInput(ns("top"), "Highlight the largest cells", 3, min = 0, step = 1),
       helpText("Rows = where the load starts, columns = where it goes. The two matrices must have the same departments in the same order.")
     ),
     mainPanel(width = 9,
-      page_header("From-to chart", "Materials handling cost = trips x distance x cost per unit distance (Example 10.2)."),
+      page_header("From-to chart", "Materials handling cost = trips x distance x cost per unit distance."),
       tabsetPanel(
-        tabPanel("Trips", edit_table_ui(ns("trips"), cols = TRUE)),
-        tabPanel("Distances", edit_table_ui(ns("dist"), cols = TRUE)),
+        tabPanel("Trips", helpText("First column = department names (rows); one column per destination department, in the same order."),
+                 edit_table_ui(ns("trips"), cols = TRUE)),
+        tabPanel("Distances", helpText("Same departments and order as the trips matrix."),
+                 edit_table_ui(ns("dist"), cols = TRUE)),
         tabPanel("Cost matrix", uiOutput(ns("summary")), DT::DTOutput(ns("cost")),
                  plotOutput(ns("bars"), height = "280px")),
         tabPanel("Build trips from routings",
@@ -73,16 +56,17 @@ from_to_chart_ui <- function(id) {
 
 from_to_chart_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    trips_init <- reactiveVal(fl_trips_example())
-    trips <- edit_table_server("trips", trips_init)
-    dist <- edit_table_server("dist", fl_dist_example())
-    routing <- edit_table_server("routing", fl_routing_example)
+    trips <- edit_table_server("trips", fl_empty_matrix(), col_prefix = "To")
+    dist <- edit_table_server("dist", fl_empty_matrix(), col_prefix = "To")
+    routing <- edit_table_server("routing", empty_table(fl_routing_cols, text = c(1, 3)), text_cols = c(1, 3))
 
     calc <- reactive({
+      validate_inputs(list(`Cost per unit distance` = input$u))
       Tm <- table_to_matrix(trips()); Dm <- table_to_matrix(dist())
       validate(need(all(dim(Tm) == dim(Dm)), "Trips and distances must have the same size."),
                need(nrow(Tm) == ncol(Tm), "The matrices must be square (same departments in rows and columns)."),
-               need(all(Tm >= 0) && all(Dm >= 0), "Values must be non-negative."))
+               need(all(Tm >= 0) && all(Dm >= 0), "Values must be non-negative."),
+               need(!anyDuplicated(rownames(Tm)) && all(rownames(Tm) != ""), "Every department needs a different name in the first column."))
       Cm <- Tm * Dm * input$u
       list(C = Cm, names = rownames(Tm))
     })
@@ -95,15 +79,29 @@ from_to_chart_server <- function(id) {
                           fmt_money(sum(C)), txt))
     })
     output$cost <- DT::renderDT({
-      r <- calc(); C <- r$C
+      r <- calc(); C <- r$C; nd <- ncol(C)
       df <- data.frame(`From \\ To` = r$names, C, Total = rowSums(C), check.names = FALSE)
-      names(df)[2:(ncol(C) + 1)] <- r$names
+      names(df)[2:(nd + 1)] <- r$names
       df <- rbind(df, data.frame(`From \\ To` = "Total", t(colSums(C)), Total = sum(C), check.names = FALSE,
                                  row.names = NULL) |> setNames(names(df)))
-      k <- min(input$top, sum(C > 0))
-      thr <- if (k > 0) sort(C, decreasing = TRUE)[k] else Inf
-      tb <- dt_show(df, 2, highlight_last = TRUE)
-      DT::formatStyle(tb, r$names, backgroundColor = DT::styleInterval(thr - 1e-9, c("", "#f9c784")))
+      # exactly the k largest cells of the matrix are marked (never the Total row or column)
+      k <- min(input$top %||% 0, sum(C > 0))
+      flag <- matrix(0, nrow(C), nd)
+      if (k > 0) flag[order(C, decreasing = TRUE)[seq_len(k)]] <- 1
+      flag <- rbind(flag, 0)
+      hl <- paste0(".hl", seq_len(nd))
+      for (j in seq_len(nd)) df[[hl[j]]] <- flag[, j]
+      tb <- DT::datatable(df, rownames = FALSE, selection = "none", class = "compact stripe hover",
+                          options = list(dom = "t", paging = FALSE, ordering = FALSE, scrollX = TRUE,
+                                         columnDefs = list(list(visible = FALSE,
+                                                                targets = (nd + 2):(2 * nd + 1)))))
+      tb <- DT::formatRound(tb, 2:(nd + 2), digits = 2)
+      tb <- DT::formatStyle(tb, 1, target = "row", fontWeight = DT::styleEqual("Total", "bold"))
+      for (j in seq_len(nd)) {
+        tb <- DT::formatStyle(tb, j + 1, valueColumns = hl[j],
+                              backgroundColor = DT::styleEqual(1, "#f9c784"))
+      }
+      tb
     })
     output$bars <- renderPlot({
       r <- calc(); C <- r$C
@@ -114,7 +112,11 @@ from_to_chart_server <- function(id) {
               border = NA, main = "Column totals (to)")
     })
     moves <- reactive({
-      rt <- routing(); depts <- rownames(table_to_matrix(trips()))
+      rt <- routing()
+      validate_table(rt, names(rt)[2:min(4, ncol(rt))])
+      stations <- unique(trimws(unlist(strsplit(as.character(rt[[3]]), "-"))))
+      depts <- tryCatch(rownames(table_to_matrix(trips())), error = function(e) NULL)
+      if (is.null(depts) || all(depts == "")) depts <- sort(stations)
       M <- matrix(0, length(depts), length(depts), dimnames = list(depts, depts))
       bad <- c()
       for (k in seq_len(nrow(rt))) {
@@ -135,7 +137,7 @@ from_to_chart_server <- function(id) {
       dt_show(fl_matrix_df(m$M, rownames(m$M)), 0)
     })
     observeEvent(input$use_moves, {
-      m <- moves(); if (length(m$bad) == 0) trips_init(fl_matrix_df(m$M, rownames(m$M)))
+      m <- moves(); if (length(m$bad) == 0) trips(fl_matrix_df(m$M, rownames(m$M)))
     })
   })
 }

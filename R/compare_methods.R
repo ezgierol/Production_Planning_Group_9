@@ -5,7 +5,7 @@
 #
 # Every method is fitted with its best parameters and judged on the same periods.
 #
-# Needs: helpers.R, forecast_data.R, moving_average.R, exponential_smoothing.R, holt.R,
+# Needs: helpers.R, moving_average.R, exponential_smoothing.R, holt.R,
 #        seasonal_factors.R, seasonal_decomposition.R, winters.R
 # =============================================================================
 
@@ -30,9 +30,12 @@ compare_methods_ui <- function(id) {
     ),
     mainPanel(width = 9,
       page_header("Compare forecasting methods", "Which method fits this series best? Choose the method by the pattern in the data."),
+      tabsetPanel(id = ns("main_tabs"),
+        tabPanel("Data", series_input_ui(ns("data"))),
+        tabPanel("Results",
       uiOutput(ns("best")),
       tableOutput(ns("table")),
-      plotOutput(ns("plot"), height = "380px")
+      plotOutput(ns("plot"), height = "380px")))
     )
   )
 }
@@ -42,11 +45,10 @@ compare_methods_ui <- function(id) {
 # 3) CALCULATIONS (SERVER)
 # -----------------------------------------------------------------------------
 
-compare_methods_server <- function(id, fc_data) {
+compare_methods_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    output$series <- renderUI(helpText(icon("table"), sprintf(" Series: %s (n = %d)",
-                                      fc_data()$name, length(fc_data()$D))))
-    observeEvent(fc_data()$freq, updateNumericInput(session, "N", value = fc_data()$freq))
+    fc_data <- series_input_server("data", parent = session)
+    output$series <- renderUI(series_info(fc_data()))
     results <- reactive({
       D <- fc_data()$D; n <- length(D); N <- input$N; crit <- input$crit
       validate(need(n >= 6, "At least 6 observations are needed."))

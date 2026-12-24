@@ -14,10 +14,8 @@
 # 1) CALCULATIONS (helper functions, independent of the screen)
 # -----------------------------------------------------------------------------
 
-loc_ld_example <- data.frame(Location = c("Cincinnati", "Dayton", "Cleveland", "Toledo", "Lima"),
-                             x = c(11, 6, 14, 9, 13), y = c(6, 10, 12, 12, 8), Load = c(15, 20, 30, 25, 40))
-
-loc_cand_example <- data.frame(Candidate = c("Site P", "Site Q"), x = c(12, 10), y = c(9, 10))
+loc_ld_cols <- c("Location", "x", "y", "Load")
+loc_cand_cols <- c("Candidate", "x", "y")
 
 
 # -----------------------------------------------------------------------------
@@ -54,16 +52,19 @@ load_distance_ui <- function(id) {
 
 load_distance_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    pts <- edit_table_server("pts", loc_ld_example)
-    cand <- edit_table_server("cand", loc_cand_example)
+    pts <- edit_table_server("pts", empty_table(loc_ld_cols))
+    cand <- edit_table_server("cand", empty_table(loc_cand_cols))
     calc <- reactive({
-      p <- pts(); nm <- as.character(p[[1]]); x <- parse_num(p[[2]]); y <- parse_num(p[[3]]); l <- parse_num(p[[4]])
-      validate(need(all(!is.na(c(x, y, l))), "Enter x, y and load for every point."),
-               need(all(l >= 0) && sum(l) > 0, "Loads must be non-negative and not all zero."))
+      p <- pts()
+      validate(need(ncol(p) >= 4, "The table needs the columns Location, x, y, Load."))
+      validate_table(p, names(p)[2:4])
+      nm <- as.character(p[[1]]); x <- parse_num(p[[2]]); y <- parse_num(p[[3]]); l <- parse_num(p[[4]])
+      validate(need(all(l >= 0) && sum(l) > 0, "Loads must be non-negative and not all zero."))
       cx <- sum(l * x) / sum(l); cy <- sum(l * y) / sum(l)
       cands <- data.frame(name = character(), x = numeric(), y = numeric())
       if (input$use_points) cands <- rbind(cands, data.frame(name = nm, x = x, y = y))
-      if (input$use_cand) { cd <- cand(); cands <- rbind(cands, data.frame(name = as.character(cd[[1]]),
+      if (input$use_cand) { cd <- cand(); validate(need(ncol(cd) >= 3, "The candidate table needs Candidate, x, y."))
+        validate_table(cd, names(cd)[2:3]); cands <- rbind(cands, data.frame(name = as.character(cd[[1]]),
                                                                     x = parse_num(cd[[2]]), y = parse_num(cd[[3]]))) }
       if (input$use_cog) cands <- rbind(cands, data.frame(name = "Centre of gravity", x = cx, y = cy))
       validate(need(nrow(cands) > 0, "Choose at least one set of candidate sites."))

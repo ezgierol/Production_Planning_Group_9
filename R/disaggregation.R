@@ -6,7 +6,7 @@
 # min sum K_j lambda_j / Y_j  s.t.  sum Y_j = X*,  a_j <= Y_j <= b_j
 # Without bounds: Y_j = X* sqrt(K_j lambda_j) / sum sqrt(K_i lambda_i)
 #
-# Needs: helpers.R (plans come from heuristic_plans.R, linear_programming.R, transportation.R)
+# Needs: helpers.R
 # =============================================================================
 
 
@@ -35,11 +35,7 @@ ap_sqrt_rule <- function(X, K, lambda, lo = NULL, hi = NULL) {
        setup_cost = sum(ifelse(Y > 0, K * lambda / Y, 0)))
 }
 
-ap_family_example <- data.frame(Family = c("Family A", "Family B", "Family C"),
-                                `Setup cost K` = c(300, 500, 200),
-                                `Annual demand` = c(6000, 3500, 8000),
-                                `Lower bound` = c(0, 0, 0),
-                                `Upper bound` = c(0, 0, 0), check.names = FALSE)
+ap_family_cols <- c("Family", "Setup cost K", "Annual demand", "Lower bound", "Upper bound")
 
 
 # -----------------------------------------------------------------------------
@@ -52,18 +48,18 @@ disaggregation_ui <- function(id) {
     sidebarPanel(width = 3,
       radioButtons(ns("source"), "Aggregate production X*",
                    c("Enter X* manually" = "manual",
-                     "Every period of a plan" = "plan")),
+                     "Every period of an aggregate plan" = "plan")),
       conditionalPanel(sprintf("input['%s'] == 'manual'", ns("source")),
-        numericInput(ns("X"), "X* (aggregate units)", 2000, min = 0)),
-      conditionalPanel(sprintf("input['%s'] == 'plan'", ns("source")),
-        selectInput(ns("plan"), "Plan", c("LP (rounded)" = "lp", "Chase" = "chase", "Level" = "level",
-                                          "Mixed" = "mixed", "Transportation" = "transport"))),
+        numericInput(ns("X"), "X* (aggregate units)", NA, min = 0)),
       helpText("Bounds: 0 in the upper bound column means no upper bound.")
     ),
     mainPanel(width = 9,
       page_header("Disaggregation", "Split the aggregate production among product families with the square-root rule."),
       h5("Product families"),
       edit_table_ui(ns("fam")),
+      conditionalPanel(sprintf("input['%s'] == 'plan'", ns("source")),
+        h5("Aggregate plan (production of every period)"),
+        edit_table_ui(ns("plan"), note = "Upload a file with the columns Period and Aggregate production, or type the plan.")),
       uiOutput(ns("text")),
       fluidRow(column(7, DT::DTOutput(ns("result"))), column(5, plotOutput(ns("pie"), height = "280px"))),
       conditionalPanel(sprintf("input['%s'] == 'plan'", ns("source")),
@@ -79,12 +75,23 @@ disaggregation_ui <- function(id) {
 # 3) CALCULATIONS (SERVER)
 # -----------------------------------------------------------------------------
 
-disaggregation_server <- function(id, ap_store) {
+disaggregation_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    fam <- edit_table_server("fam", ap_family_example)
+    fam <- edit_table_server("fam", empty_table(ap_family_cols))
+    plan_tbl <- edit_table_server("plan", empty_table(c("Period", "Aggregate production")))
+    plan <- reactive({
+      df <- plan_tbl()
+      validate(need(ncol(df) >= 2, "The plan table needs the columns Period and Aggregate production."))
+      validate_table(df, names(df)[2])
+      P <- parse_num(df[[2]])
+      validate(need(all(P >= 0), "Aggregate production cannot be negative."))
+      per <- as.character(df[[1]]); per[per == ""] <- as.character(seq_along(per))[per == ""]
+      list(Period = per, P = P)
+    })
     fam_data <- reactive({
       df <- fam()
       validate(need(ncol(df) >= 3, "The table needs Family, Setup cost K and Annual demand."))
+      validate_table(df, names(df)[-1])
       K <- parse_num(df[[2]]); lam <- parse_num(df[[3]])
       lo <- if (ncol(df) >= 4) parse_num(df[[4]]) else rep(0, nrow(df))
       hi <- if (ncol(df) >= 5) parse_num(df[[5]]) else rep(0, nrow(df))
@@ -94,12 +101,9 @@ disaggregation_server <- function(id, ap_store) {
     })
     single <- reactive({
       f <- fam_data()
-      X <- if (input$source == "manual") input$X else {
-        pl <- ap_store[[input$plan]]
-        validate(need(!is.null(pl), "Open the chosen plan's page first so that it is computed."))
-        pl$P[1]
-      }
-      validate(need(isTRUE(X >= 0), "X* must be non-negative."))
+      X <- if (input$source == "manual") {
+        validate_inputs(list(`X*` = input$X)); input$X
+      } else plan()$P[1]
       list(X = X, r = ap_sqrt_rule(X, f$K, f$lam, f$lo, f$hi))
     })
     output$text <- renderUI({
@@ -123,14 +127,13 @@ disaggregation_server <- function(id, ap_store) {
           main = "Split of X*")
     })
     output$per_period <- DT::renderDT({
-      f <- fam_data(); pl <- ap_store[[input$plan]]
-      validate(need(!is.null(pl), "Open the chosen plan's page first so that it is computed."))
+      f <- fam_data(); pl <- plan()
       rows <- lapply(seq_along(pl$P), function(t) {
         r <- ap_sqrt_rule(pl$P[t], f$K, f$lam, f$lo, f$hi)
         if (!r$ok) rep(NA, length(f$name)) else round(r$Y)
       })
       M <- do.call(rbind, rows); colnames(M) <- f$name
-      dt_show(data.frame(Period = pl$plan$Period, `Aggregate X*` = round(pl$P), M, check.names = FALSE), 0)
+      dt_show(data.frame(Period = pl$Period, `Aggregate X*` = round(pl$P), M, check.names = FALSE), 0)
     })
   })
 }

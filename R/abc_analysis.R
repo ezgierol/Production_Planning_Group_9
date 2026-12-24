@@ -15,13 +15,7 @@
 # 1) CALCULATIONS (helper functions, independent of the screen)
 # -----------------------------------------------------------------------------
 
-inv_items_example <- data.frame(
-  Item = sprintf("I-%03d", 1:12),
-  `Annual demand` = c(3200, 1200, 25000, 800, 4500, 150, 9800, 600, 2300, 450, 15000, 700),
-  `Unit cost` = c(55, 210, 2.5, 18, 12, 950, 1.2, 35, 7.5, 80, 0.8, 4),
-  `Setup cost` = c(40, 60, 25, 30, 35, 120, 20, 30, 25, 50, 15, 20),
-  `Holding rate` = c(0.25, 0.25, 0.3, 0.25, 0.25, 0.2, 0.3, 0.25, 0.25, 0.2, 0.3, 0.25),
-  `Lead time (days)` = c(10, 21, 5, 7, 14, 30, 4, 12, 8, 15, 3, 6), check.names = FALSE)
+inv_item_cols <- c("Item", "Annual demand", "Unit cost", "Setup cost", "Holding rate", "Lead time (days)")
 
 abc_analysis <- function(item, demand, cost, A = 80, B = 95) {
   vol <- demand * cost
@@ -46,7 +40,7 @@ abc_analysis_ui <- function(id) {
   sidebarLayout(
     sidebarPanel(width = 3,
       h5("Item list"),
-      helpText("Upload a file (one row per item) or edit the example on the right."),
+      helpText("Upload a file (one row per item) or type the items on the right. Item, annual demand and unit cost are needed; the other columns are only used by the policy table."),
       uiOutput(ns("cols")),
       h5("Class limits (% of $ volume)"),
       fluidRow(column(6, numericInput(ns("A"), "A up to", 80, min = 1, max = 100)),
@@ -54,10 +48,10 @@ abc_analysis_ui <- function(id) {
       hr(),
       h5("Policy table settings"),
       selectInput(ns("l_unit"), "Lead time column is in", time_units, selected = "day"),
-      numericInput(ns("wd"), "Working days per year", 250, min = 1),
-      numericInput(ns("K_def"), "Setup cost if no column", 50, min = 0),
-      numericInput(ns("I_def"), "Holding rate I if no column", 0.25, min = 0, step = 0.01),
-      numericInput(ns("L_def"), "Lead time if no column", 7, min = 0)
+      numericInput(ns("wd"), "Working days per year", NA, min = 1),
+      numericInput(ns("K_def"), "Setup cost if no column", NA, min = 0),
+      numericInput(ns("I_def"), "Holding rate I if no column", NA, min = 0, step = 0.01),
+      numericInput(ns("L_def"), "Lead time if no column", NA, min = 0)
     ),
     mainPanel(width = 9,
       page_header("ABC analysis", "Rank the items by annual $ volume and classify them (Pareto principle)."),
@@ -82,7 +76,7 @@ abc_analysis_ui <- function(id) {
 abc_analysis_server <- function(id) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
-    items <- edit_table_server("items", inv_items_example)
+    items <- edit_table_server("items", empty_table(inv_item_cols))
     output$cols <- renderUI({
       nm <- names(items()); pick <- function(p, d) { k <- grep(p, nm, ignore.case = TRUE); if (length(k)) nm[k[1]] else d }
       opt <- c("(none)", nm)
@@ -96,6 +90,8 @@ abc_analysis_server <- function(id) {
     })
     clean <- reactive({
       df <- items(); nm <- names(df)
+      validate(need(!table_is_empty(df), "Please upload or enter data."),
+               need(ncol(df) >= 3, "The item list needs at least the columns item, annual demand and unit cost."))
       guess <- function(p, d) { k <- grep(p, nm, ignore.case = TRUE); if (length(k)) nm[k[1]] else d }
       # the column choices exist only after the page has been opened; until then use the best guess
       c_item <- input$c_item %||% guess("item|code|name", nm[1])
@@ -105,9 +101,9 @@ abc_analysis_server <- function(id) {
       c_I <- input$c_I %||% guess("holding|rate|interest", "(none)")
       c_L <- input$c_L %||% guess("lead", "(none)")
       req(all(c(c_item, c_dem, c_cost) %in% nm))
+      validate_table(df, c(c_item, c_dem, c_cost))
       d <- parse_num(df[[c_dem]]); c <- parse_num(df[[c_cost]])
-      validate(need(all(!is.na(d)) && all(!is.na(c)), "Missing demand or unit cost values."),
-               need(all(d >= 0) && all(c >= 0), "Demand and unit cost cannot be negative."))
+      validate(need(all(d >= 0) && all(c >= 0), "Demand and unit cost cannot be negative."))
       col_or <- function(col, def) if (is.null(col) || col == "(none)" || !(col %in% names(df))) rep(def, nrow(df)) else parse_num(df[[col]])
       data.frame(Item = as.character(df[[c_item]]), Demand = d, Cost = c,
                  K = col_or(c_K, input$K_def), I = col_or(c_I, input$I_def),
@@ -148,6 +144,10 @@ abc_analysis_server <- function(id) {
     })
     policy <- reactive({
       x <- clean(); a <- abc()
+      miss <- c(`setup cost` = anyNA(x$K), `holding rate` = anyNA(x$I), `lead time` = anyNA(x$L))
+      validate(need(!any(miss), sprintf("For the policy table, fill in the %s (in the item list, or choose (none) for the column and enter one value in the sidebar). Empty cells are not counted as 0.",
+                                        paste(names(miss)[miss], collapse = ", "))))
+      if (input$l_unit == "day") validate_inputs(list(`Working days per year` = input$wd))
       L_years <- x$L / per_year(input$l_unit, input$wd)
       rows <- lapply(seq_len(nrow(x)), function(i) {
         h <- x$I[i] * x$Cost[i]
@@ -164,6 +164,5 @@ abc_analysis_server <- function(id) {
     output$policy <- DT::renderDT(dt_show(policy(), 2, pageLength = 20))
     dl_handlers(output, "abc", abc, "abc_analysis")
     dl_handlers(output, "policy", policy, "inventory_policy_table")
-    reactive(clean())
   })
 }

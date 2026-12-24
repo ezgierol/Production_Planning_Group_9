@@ -14,8 +14,7 @@
 # 1) CALCULATIONS (helper functions, independent of the screen)
 # -----------------------------------------------------------------------------
 
-loc_minimax_example <- data.frame(Point = paste0("P", 1:8), a = c(0, 4, 8, 10, 4, 2, 6, 8),
-                                  b = c(0, 6, 2, 4, 8, 4, 4, 8))
+loc_minimax_cols <- c("Point", "a", "b")
 
 
 # -----------------------------------------------------------------------------
@@ -47,10 +46,12 @@ minimax_ui <- function(id) {
 
 minimax_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    tbl <- edit_table_server("tbl", loc_minimax_example)
+    tbl <- edit_table_server("tbl", empty_table(loc_minimax_cols))
     calc <- reactive({
-      df <- tbl(); a <- parse_num(df[[2]]); b <- parse_num(df[[3]])
-      validate(need(all(!is.na(c(a, b))), "Enter a and b for every point."))
+      df <- tbl()
+      validate(need(ncol(df) >= 3, "The table needs the columns Point, a, b."))
+      validate_table(df, names(df)[2:3])
+      a <- parse_num(df[[2]]); b <- parse_num(df[[3]])
       c(minimax_rect(a, b), list(nm = as.character(df[[1]]), a = a, b = b))
     })
     output$summary <- renderUI({

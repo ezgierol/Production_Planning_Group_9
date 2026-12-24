@@ -48,9 +48,7 @@ weiszfeld_detail <- function(a, b, w, x0, y0, names) {
              `b g` = b * g, check.names = FALSE)
 }
 
-loc_single_example <- data.frame(Point = c("Business", "Education", "Engineering", "Humanities", "Law", "Science"),
-                                 a = c(5, 8, 0, 6, 14, 10), b = c(13, 18, 0, 3, 20, 12),
-                                 w = c(31, 28, 19, 53, 32, 41))
+loc_single_cols <- c("Point", "a", "b", "w")
 
 
 # -----------------------------------------------------------------------------
@@ -63,12 +61,12 @@ single_facility_ui <- function(id) {
     sidebarPanel(width = 3,
       numericInput(ns("tol"), "Weiszfeld stopping tolerance", 0.0001, min = 1e-8, step = 0.0001),
       numericInput(ns("maxit"), "Maximum iterations", 200, min = 1),
-      textInput(ns("alts"), "Evaluate alternative sites (x,y; x,y)", "8,4; 5,6; 4,2"),
+      textInput(ns("alts"), "Evaluate alternative sites (x,y; x,y)", "", placeholder = "e.g. 8,4; 5,6"),
       radioButtons(ns("contour"), "Contour lines of", c("Rectilinear cost" = "rectilinear",
                                                         "Euclidean cost" = "euclidean"))
     ),
     mainPanel(width = 9,
-      page_header("Single new facility", "Minisum location: rectilinear (median rule) and Euclidean (Weiszfeld) - University of the Far West."),
+      page_header("Single new facility", "Minisum location: rectilinear (median rule) and Euclidean (Weiszfeld)."),
       edit_table_ui(ns("tbl")),
       uiOutput(ns("summary")),
       tabsetPanel(
@@ -96,11 +94,13 @@ single_facility_ui <- function(id) {
 
 single_facility_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    tbl <- edit_table_server("tbl", loc_single_example)
+    tbl <- edit_table_server("tbl", empty_table(loc_single_cols))
     calc <- reactive({
-      df <- tbl(); nm <- as.character(df[[1]]); a <- parse_num(df[[2]]); b <- parse_num(df[[3]]); w <- parse_num(df[[4]])
-      validate(need(all(!is.na(c(a, b, w))), "Enter a, b and w for every point."),
-               need(all(w >= 0) && sum(w) > 0, "Weights must be non-negative."))
+      df <- tbl()
+      validate(need(ncol(df) >= 4, "The table needs the columns Point, a, b, w."))
+      validate_table(df, names(df)[2:4])
+      nm <- as.character(df[[1]]); a <- parse_num(df[[2]]); b <- parse_num(df[[3]]); w <- parse_num(df[[4]])
+      validate(need(all(w >= 0) && sum(w) > 0, "Weights must be non-negative and not all zero."))
       mx <- weighted_median(a, w, nm); my <- weighted_median(b, w, nm)
       x0 <- sum(w * a) / sum(w); y0 <- sum(w * b) / sum(w)
       ws <- weiszfeld(a, b, w, x0, y0, input$tol, input$maxit)

@@ -33,8 +33,7 @@ qd_all_units <- function(K, lambda, breaks, prices, I = NA, h_fixed = NA) {
        best = best, Q = cand_r[best], cost = cost[best], hj = hj, upper = upper, G = G)
 }
 
-inv_qd_example <- data.frame(`Minimum quantity` = c(0, 500, 1000), `Unit price` = c(0.30, 0.29, 0.28),
-                             check.names = FALSE)
+inv_qd_cols <- c("Minimum quantity", "Unit price")
 
 
 # -----------------------------------------------------------------------------
@@ -45,13 +44,13 @@ quantity_discount_ui <- function(id) {
   ns <- NS(id)
   sidebarLayout(
     sidebarPanel(width = 3,
-      numericInput(ns("lambda"), "Demand rate lambda", 600, min = 0),
-      numericInput(ns("K"), "Order cost K ($)", 8, min = 0),
-      inv_holding_ui(ns, h = 0.06, I = 0.20, mode = "Ic"),
-      inv_time_ui(ns, "month", "week")
+      inv_time_ui(ns, "year", lead = FALSE),
+      numericInput(ns("lambda"), "Demand rate lambda", NA, min = 0),
+      numericInput(ns("K"), "Order cost K ($)", NA, min = 0),
+      inv_holding_ui(ns, mode = "Ic")
     ),
     mainPanel(width = 9,
-      page_header("All-units quantity discount", "The price of every unit depends on the order size (Nahmias, Example 4.7 style)."),
+      page_header("All-units quantity discount", "The price of every unit depends on the order size."),
       h5("Price breaks (any number of ranges)"),
       edit_table_ui(ns("breaks")),
       uiOutput(ns("summary")),
@@ -70,12 +69,17 @@ quantity_discount_ui <- function(id) {
 
 quantity_discount_server <- function(id) {
   moduleServer(id, function(input, output, session) {
-    br <- edit_table_server("breaks", inv_qd_example)
+    br <- edit_table_server("breaks", empty_table(inv_qd_cols, text = integer(0)), text_cols = integer(0))
     calc <- reactive({
-      df <- br(); b <- parse_num(df[[1]]); pr <- parse_num(df[[2]])
-      validate(need(ok_nonneg(input$lambda, input$K, input$wd), "Missing or negative input."),
-               need(input$lambda > 0 && input$K > 0, "Demand and order cost must be positive."),
-               need(all(!is.na(b)) && all(!is.na(pr)) && all(pr > 0) && all(b >= 0), "Every break needs a quantity and a positive price."),
+      df <- br()
+      validate(need(ncol(df) >= 2, "The price table needs the columns Minimum quantity and Unit price."))
+      validate_table(df, names(df)[1:2])
+      b <- parse_num(df[[1]]); pr <- parse_num(df[[2]])
+      validate_inputs(c(list(`Demand rate` = input$lambda, `Order cost K` = input$K),
+                        if (input$h_mode == "h") list(h = input$h) else list(`Interest rate I` = input$I),
+                        if (input$d_unit == "day") list(`Working days per year` = input$wd)))
+      validate(need(input$lambda > 0 && input$K > 0, "Demand and order cost must be positive."),
+               need(all(pr > 0) && all(b >= 0), "Every break needs a non-negative quantity and a positive price."),
                need(all(diff(b) > 0), "Price breaks must be in increasing order of quantity."),
                need(all(diff(pr) <= 0), "Unit prices should decrease as the quantity increases."))
       lam <- input$lambda * per_year(input$d_unit, input$wd)
