@@ -18,24 +18,26 @@ ui <- navbarPage("Production Planning",
                  ),
 
                  navbarMenu("Forecasting",
-                   tabPanel("Data", forecast_data_ui("forecast_data")),
+                   "Stationary series",
                    tabPanel("Moving Average", moving_average_ui("moving_average")),
                    tabPanel("Weighted Moving Average", weighted_moving_average_ui("weighted_moving_average")),
                    tabPanel("Exponential Smoothing", exponential_smoothing_ui("exponential_smoothing")),
+                   tabPanel("Seasonal Factors", seasonal_factors_ui("seasonal_factors")),
+                   "----",
+                   "Trend series",
                    tabPanel("Holt's Method", holt_ui("holt")),
+                   "----",
+                   "Seasonal series",
+                   tabPanel("Seasonal Decomposition", seasonal_decomposition_ui("seasonal_decomposition")),
+                   tabPanel("Winters' Method", winters_ui("winters")),
+                   "----",
+                   "Box-Jenkins",
+                   tabPanel("Box-Jenkins (AR, MA, ARMA, ARIMA)", box_jenkins_ui("box_jenkins")),
+                   "----",
                    tabPanel("Compare Methods", compare_methods_ui("compare_methods"))
                  ),
 
-                 navbarMenu("Time Series",
-                   tabPanel("Seasonal Factors", seasonal_factors_ui("seasonal_factors")),
-                   tabPanel("Seasonal Decomposition", seasonal_decomposition_ui("seasonal_decomposition")),
-                   tabPanel("Winters' Method", winters_ui("winters")),
-                   tabPanel("Box-Jenkins (AR, MA, ARMA, ARIMA)", box_jenkins_ui("box_jenkins")),
-                   tabPanel("Forecast Monitoring", forecast_monitoring_ui("forecast_monitoring"))
-                 ),
-
                  navbarMenu("Aggregate Planning",
-                   tabPanel("Data, Costs and Productivity", aggregate_data_ui("aggregate_data")),
                    tabPanel("Heuristic Plans", heuristic_plans_ui("heuristic_plans")),
                    tabPanel("Linear Programming", linear_programming_ui("linear_programming")),
                    tabPanel("Transportation Method", transportation_ui("transportation")),
@@ -73,27 +75,22 @@ server <- function(input, output, session) {
   learning_curve_server("learning_curve")
   capacity_planning_server("capacity_planning")
 
-  # Forecasting and Time Series: the series uploaded on Forecasting > Data
-  # is passed to every forecasting page
-  fc_data <- forecast_data_server("forecast_data")
-  moving_average_server("moving_average", fc_data)
-  weighted_moving_average_server("weighted_moving_average", fc_data)
-  exponential_smoothing_server("exponential_smoothing", fc_data)
-  holt_server("holt", fc_data)
-  compare_methods_server("compare_methods", fc_data)
-  seasonal_factors_server("seasonal_factors", fc_data)
-  seasonal_decomposition_server("seasonal_decomposition", fc_data)
-  winters_server("winters", fc_data)
-  box_jenkins_server("box_jenkins", fc_data)
-  forecast_monitoring_server("forecast_monitoring", fc_data)
+  # Forecasting: every page has its own data upload
+  moving_average_server("moving_average")
+  weighted_moving_average_server("weighted_moving_average")
+  exponential_smoothing_server("exponential_smoothing")
+  seasonal_factors_server("seasonal_factors")
+  holt_server("holt")
+  seasonal_decomposition_server("seasonal_decomposition")
+  winters_server("winters")
+  box_jenkins_server("box_jenkins")
+  compare_methods_server("compare_methods")
 
-  # Aggregate Planning: one data page; the plans are kept for disaggregation
-  ap_data <- aggregate_data_server("aggregate_data")
-  ap_store <- reactiveValues()
-  heuristic_plans_server("heuristic_plans", ap_data, ap_store)
-  linear_programming_server("linear_programming", ap_data, ap_store)
-  transportation_server("transportation", ap_data, ap_store)
-  disaggregation_server("disaggregation", ap_store)
+  # Aggregate Planning: every page has its own data, productivity and costs
+  heuristic_plans_server("heuristic_plans")
+  linear_programming_server("linear_programming")
+  transportation_server("transportation")
+  disaggregation_server("disaggregation")
 
   # Facility Layout
   from_to_chart_server("from_to_chart")
@@ -108,10 +105,10 @@ server <- function(input, output, session) {
   single_facility_server("single_facility")
   minimax_server("minimax")
 
-  # Inventory Planning: the item list of ABC analysis feeds EOQ and EPQ
-  inv_items <- abc_analysis_server("abc_analysis")
-  eoq_server("eoq", inv_items)
-  epq_server("epq", inv_items)
+  # Inventory Planning: every page has its own data (EOQ and EPQ can load their own item list)
+  abc_analysis_server("abc_analysis")
+  eoq_server("eoq")
+  epq_server("epq")
   quantity_discount_server("quantity_discount")
   newsvendor_server("newsvendor")
 }
